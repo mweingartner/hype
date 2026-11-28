@@ -197,7 +197,8 @@ public struct Parser: Sendable {
 
         // Optional parameter list.
         var params: [String] = []
-        while current.type == .identifier || current.type == .comma {
+        while current.type == .identifier || current.type == .comma
+                || Self.variableCapableKeywords.contains(current.type) {
             if current.type == .comma { _ = advance(); continue }
             params.append(advance().value)
         }
@@ -442,6 +443,7 @@ public struct Parser: Sendable {
         }
         if next.type == .lparen {
             return Self.isKnownExternalCommand(current.value)
+                || parenthesizedFirstArgumentIsFollowedByComma()
         }
         if next.type == .minus {
             // `forward -50` / `arc -90, 50` must parse as a turtle
@@ -463,6 +465,39 @@ public struct Parser: Sendable {
         default:
             return false
         }
+    }
+
+    /// `drawDot (x - 1), (y + 2), 10` — a command (usually a user-defined
+    /// handler) whose FIRST argument happens to be parenthesized. Classic
+    /// HyperTalk treats every identifier-led statement as a message send, so
+    /// this is a command with three parameters, not a call to a function
+    /// `drawDot(x - 1)` followed by a stray comma (which is what the
+    /// expression path would see, and reject). Only the unambiguous shape is
+    /// rerouted: the parenthesized group must close on the same line and be
+    /// followed immediately by a comma — a form that can never be a valid
+    /// expression statement, so no previously-accepted script changes
+    /// meaning. `foo(x)` and `foo (x) & y` keep their expression parse.
+    private func parenthesizedFirstArgumentIsFollowedByComma() -> Bool {
+        guard current.type == .identifier, peek(1)?.type == .lparen else { return false }
+        var depth = 0
+        var index = pos + 1
+        while index < tokens.count {
+            switch tokens[index].type {
+            case .lparen:
+                depth += 1
+            case .rparen:
+                depth -= 1
+                if depth == 0 {
+                    return index + 1 < tokens.count && tokens[index + 1].type == .comma
+                }
+            case .newline, .eof:
+                return false
+            default:
+                break
+            }
+            index += 1
+        }
+        return false
     }
 
     private static func isKnownZeroArgumentExternalCommand(_ rawName: String) -> Bool {
@@ -853,6 +888,14 @@ public struct Parser: Sendable {
     private mutating func parseIfStatement() throws -> Statement {
         _ = try expect(.if)
         let condition = try parseExpression()
+        // Classic HyperTalk allows `then` to start the next line:
+        //   if there is a window w
+        //   then close window w
+        if current.type == .newline {
+            var look = pos
+            while look < tokens.count, tokens[look].type == .newline { look += 1 }
+            if look < tokens.count, tokens[look].type == .then { pos = look }
+        }
         _ = try expect(.then)
 
         // Single-line if: `if cond then stmt [else stmt]`
@@ -1132,7 +1175,8 @@ public struct Parser: Sendable {
     private mutating func parseGlobalStatement() throws -> Statement {
         _ = try expect(.global)
         var names: [String] = []
-        while current.type == .identifier || current.type == .comma {
+        while current.type == .identifier || current.type == .comma
+                || Self.variableCapableKeywords.contains(current.type) {
             if current.type == .comma { _ = advance(); continue }
             names.append(advance().value)
         }
@@ -2030,6 +2074,23 @@ public struct Parser: Sendable {
         if let ct = chunkType {
             _ = try expect(.of)
             let container = try parseExpression()
+            // Classic HyperCard puts the modifiers AFTER the container:
+            // `sort lines of x numeric descending by item 2 of each`.
+            // (The before-container form above is kept for compatibility.)
+            while current.type == .identifier {
+                switch current.value.lowercased() {
+                case "ascending": direction = .ascending
+                case "descending": direction = .descending
+                case "numeric": style = .numeric
+                case "text": style = .text
+                case "datetime": style = .dateTime
+                case "international": style = .international
+                default: break
+                }
+                guard ["ascending", "descending", "numeric", "text", "datetime", "international"]
+                    .contains(current.value.lowercased()) else { break }
+                _ = advance()
+            }
             var byExpr: Expression? = nil
             if current.type == .by {
                 _ = advance()
@@ -3381,6 +3442,14 @@ public struct Parser: Sendable {
             let expr = try parseUnary()
             return .unary(.negate, expr)
         }
+        if current.type == .not {
+            // `not` in operand position (`"x" & not done`, `max(1, not y)`).
+            // A leading `not` is still handled by `parseNot` at its classic
+            // low precedence, so `if not x is empty` keeps its meaning.
+            _ = advance()
+            let expr = try parseUnary()
+            return .not(expr)
+        }
         return try parsePrimary()
     }
 
@@ -3438,10 +3507,15 @@ public struct Parser: Sendable {
             // both spellings.
             let chunkType = chunkTypeFromToken(current.type)!
             _ = advance()
-            let fromExpr = try parsePrimary()
+            // Positions are arithmetic expressions (`item j + 1 of list`,
+            // `char n - 1 to n of s`), bounded by `to` / `of`. The source
+            // after `of` stays a single factor, so `word 2 of x & "!"`
+            // concatenates the chunk rather than chunking the whole
+            // concatenation.
+            let fromExpr = try parseAddition()
             if current.type == .to {
                 _ = advance()  // consume "to"
-                let toExpr = try parsePrimary()
+                let toExpr = try parseAddition()
                 _ = try expect(.of)
                 let source = try parsePrimary()
                 return .chunk(chunkType, .range(fromExpr, toExpr), source)
@@ -3768,8 +3842,17 @@ public struct Parser: Sendable {
              .tcp, .method, .headers, .body, .username,
              .password, .host, .port, .status, .tls, .connect, .send:
             // These keywords can appear as identifiers in some contexts.
+            // Grammar/state words (`put open into drawer`, `if light is on`)
+            // stay literals. Nouns and verbs that scripts commonly use as
+            // variable names (`status`, `body`, `file`, `report`…) parse as
+            // variables so `put 200 into status` / `put status into x` work;
+            // the interpreter still reads an unassigned one as its own name
+            // (`Interpreter.keywordLiteralNames`).
             let tok = advance()
-            return .literal(tok.value)
+            if Self.literalOnlyKeywords.contains(tok.type) {
+                return .literal(tok.value)
+            }
+            return .variable(tok.value)
 
         case .ask:
             // Expression form: `ask meshy "<prompt>" [with style <s>]`
@@ -3803,9 +3886,34 @@ public struct Parser: Sendable {
             throw ParseError.unexpected(current, expected: "expression")
 
         default:
+            // HyperTalk lets scripts use command words and Hype's domain
+            // nouns as variable names (`put 200 into status`, `put the
+            // result into body`). In value position these tokens could
+            // only be a parse error otherwise, so read them as variables.
+            if Self.variableCapableKeywords.contains(current.type) {
+                return .variable(advance().value)
+            }
             throw ParseError.unexpected(current, expected: "expression")
         }
     }
+
+    /// Keyword tokens that always read as their own text in value position
+    /// (classic state words and grammar words).
+    static let literalOnlyKeywords: Set<TokenType> = [.on, .open, .close, .from, .by, .times, .go, .using]
+
+    /// Keyword tokens that may also name a variable or parameter. These
+    /// are command verbs and domain nouns, never expression operators or
+    /// chunk/object words, so treating them as identifiers where an
+    /// expression or a name is expected cannot change a valid parse.
+    static let variableCapableKeywords: Set<TokenType> = [
+        .report, .file, .printing, .template, .paint, .method, .headers, .body,
+        .username, .password, .host, .port, .status, .tls, .http, .tcp, .listen,
+        .typeText, .help, .print, .debug, .run, .copy, .export, .import, .edit,
+        .reset, .start, .stop, .choose, .click, .drag, .dial, .mark, .unmark,
+        .push, .pop, .save, .close, .quit, .action, .animation, .camera,
+        .transition, .tile, .joint, .emitter, .tilemap, .constrain, .effect,
+        .visual, .convert, .reply, .connect, .disable, .enable,
+    ]
 
     private mutating func parseTheExpression() throws -> Expression {
         _ = try expect(.the)
@@ -4191,7 +4299,10 @@ public struct Parser: Sendable {
         _ = advance()
 
         _ = try expect(.of)
-        let source = try parseExpression()
+        // A factor, like every other chunk source: `the last item of v & "|"`
+        // is `(the last item of v) & "|"`, not the last item of the whole
+        // concatenation.
+        let source = try parsePrimary()
         return .chunk(chunkType, .single(ordinal), source)
     }
 
@@ -4202,7 +4313,7 @@ public struct Parser: Sendable {
         case .third:  return .literal("3")
         case .last:   return .literal("-1")  // sentinel for last
         case .middle: return .literal("0")   // sentinel for middle
-        case .any:    return .literal("-2")   // sentinel for any
+        case .any:    return .literal(String(ChunkWriter.anySentinel))   // sentinel for any (negatives count from the end)
         default:      return .literal("1")
         }
     }

@@ -5589,8 +5589,10 @@ func openScriptEditorWindow(
 
     let savedWidth = UserDefaults.standard.double(forKey: "scriptEditorWidth")
     let savedHeight = UserDefaults.standard.double(forKey: "scriptEditorHeight")
-    let width = savedWidth > 0 ? savedWidth : 650
-    let height = savedHeight > 0 ? savedHeight : 500
+    // Palette + editor + Script AI need room side by side; the editor
+    // column alone gets ~500pt at the default size.
+    let width = savedWidth > 0 ? savedWidth : 1040
+    let height = savedHeight > 0 ? savedHeight : 680
 
     let window = NSWindow(
         contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -5646,7 +5648,7 @@ func openScriptEditorWindow(
         windowTitle = "Script Editor"
     }
     window.title = windowTitle
-    window.minSize = NSSize(width: 450, height: 350)
+    window.minSize = NSSize(width: 780, height: 400)
     window.isReleasedWhenClosed = false
     // Previously: `window.appearance = NSAppearance(named: .aqua)`
     // — a legacy force-light from when the script editor was a

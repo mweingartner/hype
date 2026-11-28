@@ -2,7 +2,7 @@
 type: reference
 title: HypeTalk LLM Context
 description: HypeTalk language reference distilled for LLM context — syntax, commands, control flow, chunks, and Hype extensions.
-updated: 2026-07-18
+updated: 2026-11-27
 ---
 
 # HypeTalk Language Reference — LLM Context Prompt
@@ -51,6 +51,20 @@ end repeat
 exit repeat    -- break
 next repeat    -- continue
 ```
+
+## Writing scripts that run (verified by the conformance corpus)
+
+- `on name a, b … end name` answers a message; call it as a statement: `name 1, 2`.
+  `function name a, b … return v … end name` computes a value; call it with parentheses
+  even when there are no arguments: `put name(1, 2) into r`, `if ready() then …`.
+- `return v` in an `on` handler sets `the result`; in a `function` it is the call's value.
+- Assignment is `put 5 into x` — never `x = 5`. No `++`, `+=`, braces, or semicolons.
+- Close every block: `end if`, `end repeat`, `end <handlerName>`. Single-line
+  `if c then stmt [else stmt]` needs no `end if`.
+- The container after `of` is a single value: `word 1 of (a & b)` needs parentheses.
+- `send "msg a,b" to me` passes parameters `a` and `b`.
+- `sort lines of v numeric descending by item 2 of each`.
+- `repeat for each item x in list … end repeat` iterates chunks.
 
 ## Events
 
@@ -113,16 +127,19 @@ not generate that form unless preserving a user's existing script.
 
 ```
 put word 2 of "hello world" into w       -- "world"
-put item 1 of "a,b,c" into first         -- "a"
+put item 1 of "a,b,c" into firstItem     -- "a"
 put char 3 of "hello" into c             -- "l"
-put line 2 of field "list" into second
+put line 2 of field "list" into secondLine
+put items 2 to -1 of "a,b,c,d" into rest  -- "b,c,d" (negative positions count from the end)
+put item i + 1 of list into nextItem      -- positions may be expressions
+delete word 2 of sentence                 -- removes the word and its separating space
 put the number of words in x into count
 put the length of "hello" into len        -- 5
 ```
 
 ## Functions
 
-`length(x)`, `offset(needle, haystack)`, `random(max)`, `abs(x)`, `round(x)`, `trunc(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan(x)`, `exp(x)`, `ln(x)`, `log2(x)`, `min(a,b)`, `max(a,b)`, `average(a,b,...)`, `annuity(r,n)`, `compound(r,n)`, `charToNum(c)`, `numToChar(n)`, `value(expr)`
+`length(x)`, `offset(needle, haystack)`, `random(max)`, `abs(x)`, `round(x)` (exact .5 rounds to even), `trunc(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan(x)`, `exp(x)`, `ln(x)`, `log2(x)`, `min(a,b,...)`, `max(a,b,...)`, `average(a,b,...)` (any argument may be a comma list), `annuity(r,n)`, `compound(r,n)`, `charToNum(c)`, `numToChar(n)`, `value(expr)`
 
 ## Operators
 

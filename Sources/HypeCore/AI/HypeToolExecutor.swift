@@ -728,11 +728,18 @@ public struct HypeToolExecutor: Sendable {
                 return "OK: script parsed, but it contains no handler blocks. If you meant to attach a one-liner to a button, create_button auto-wraps it in 'on mouseUp ... end mouseUp'."
             }
             return "OK: \(n) \(plural) parsed (\(handlerNames)). Script is ready to store."
-        } catch let error as ParseError {
-            let description = error.errorDescription ?? String(describing: error)
-            return "FAIL: \(description). Fix the script and call check_script again."
         } catch {
-            return "FAIL: \(error.localizedDescription). Fix the script and call check_script again."
+            // Report every locatable error (not just the parser's first) so
+            // the model can fix them all in one pass.
+            let diagnostics = HypeTalkSyntaxChecker.check(wrapped)
+            guard !diagnostics.isEmpty else {
+                let description = (error as? ParseError)?.errorDescription ?? error.localizedDescription
+                return "FAIL: \(description). Fix the script and call check_script again."
+            }
+            let count = diagnostics.count
+            let detail = diagnostics.map(\.formatted).joined(separator: "; ")
+            let header = count == 1 ? "" : "\(count) errors — "
+            return "FAIL: \(header)\(detail). Fix the script and call check_script again."
         }
     }
 

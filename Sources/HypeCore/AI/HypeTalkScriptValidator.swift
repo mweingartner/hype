@@ -257,37 +257,21 @@ public struct HypeTalkScriptValidator: Sendable {
     }
 
     /// Parse the wrapped script and return syntax failures.
+    ///
+    /// Uses `HypeTalkSyntaxChecker`, so EVERY locatable error is reported
+    /// (one failure each, with its line) rather than only the parser's first
+    /// — a model fixing a draft sees all of its mistakes in one round trip.
     func validateSyntax(_ wrapped: String) -> [ValidationFailure] {
-        let trimmed = wrapped.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
-        var lexer = Lexer(source: wrapped)
-        let tokens = lexer.tokenize()
-        var parser = Parser(tokens: tokens)
-        do {
-            _ = try parser.parse()
-            return []
-        } catch let error as ParseError {
-            let description = error.errorDescription ?? String(describing: error)
-            let line: Int?
-            if case .unexpected(let tok, _) = error {
-                line = tok.line > 0 ? tok.line : nil
-            } else {
-                line = nil
+        HypeTalkSyntaxChecker.check(wrapped)
+            .filter { $0.severity == .error }
+            .map { diagnostic in
+                ValidationFailure(
+                    kind: .syntax,
+                    message: diagnostic.formatted,
+                    line: diagnostic.line,
+                    suggestion: "Fix the syntax error and call check_script to re-validate before storing."
+                )
             }
-            return [ValidationFailure(
-                kind: .syntax,
-                message: description,
-                line: line,
-                suggestion: "Fix the syntax error and call check_script to re-validate before storing."
-            )]
-        } catch {
-            return [ValidationFailure(
-                kind: .syntax,
-                message: error.localizedDescription,
-                line: nil,
-                suggestion: "Fix the syntax error and call check_script to re-validate before storing."
-            )]
-        }
     }
 
     /// Walk the parsed AST and report named object references that cannot

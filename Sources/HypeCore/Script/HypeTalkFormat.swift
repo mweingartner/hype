@@ -20,7 +20,17 @@ public enum HypeTalkFormat {
                 return String(i)
             }
         }
-        return String(n)
+        guard n.isFinite else { return String(n) }
+        // Round to 15 significant digits so binary floating-point noise never
+        // reaches the script (0.1 + 0.2 → "0.3", not "0.30000000000000004";
+        // sqrt(2)^2 → "2"). Hype values are strings, so this runs on every
+        // arithmetic result; 15 digits keeps full double precision for
+        // chained math, unlike HyperCard's display-only "0.######".
+        let rounded = Double(String(format: "%.15g", n)) ?? n
+        if rounded == rounded.rounded(.towardZero), let i = Int(exactly: rounded) {
+            return String(i)
+        }
+        return String(rounded)
     }
 
     /// Convert a HypeTalk value to a number. Non-numeric strings become 0.

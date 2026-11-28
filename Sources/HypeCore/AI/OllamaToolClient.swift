@@ -720,6 +720,9 @@ public actor OllamaToolClient: HypeAIClient {
             "model": requestModel,
             "prompt": prompt,
             "stream": false,
+            // Same window as every other Hype request so Ollama never
+            // reloads the model with a different num_ctx.
+            "options": OllamaContextWindow.options(tokens: OllamaContextWindow.configuredTokens()),
         ]
         if let system {
             body["system"] = system
@@ -1268,6 +1271,10 @@ public actor OllamaToolClient: HypeAIClient {
             // at call time. For a single tuned model on an M5 Max
             // with 128 GB unified memory, 30 m is cheap.
             "keep_alive": "30m",
+            // Ollama sizes the KV cache from `num_ctx` at load time and
+            // otherwise falls back to a VRAM-based default far below what
+            // long-context models support. See `OllamaContextWindow`.
+            "options": OllamaContextWindow.options(tokens: OllamaContextWindow.configuredTokens()),
         ]
 
         let encodedMessages = try JSONEncoder().encode(messages)
@@ -1313,6 +1320,7 @@ public actor OllamaToolClient: HypeAIClient {
             "prompt": "",
             "keep_alive": "30m",
             "stream": false,
+            "options": OllamaContextWindow.options(tokens: OllamaContextWindow.configuredTokens()),
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 

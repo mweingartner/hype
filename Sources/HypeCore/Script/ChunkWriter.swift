@@ -22,6 +22,16 @@ public enum ChunkWriter {
     /// into an arbitrary-size allocation.
     public static let maxPaddingCount = 65_536
 
+    /// Index value the parser emits for the `any` ordinal. Negative indices
+    /// count from the end (`item -1` is the last item, `char -3 to -1` the
+    /// last three characters), so `any` needs a value no script can write.
+    public static let anySentinel = -2_147_483_648
+
+    /// Resolve a from-end index (`-1` = last, `-2` = second to last…) to a
+    /// 1-based position. Returns a value < 1 when it reaches past the start.
+    @inline(__always)
+    static func fromEnd(_ idx: Int, count: Int) -> Int { count + 1 + idx }
+
     // MARK: - Resolved indices
 
     /// The result of resolving a `ChunkRange` to concrete array indices.
@@ -114,11 +124,15 @@ public enum ChunkWriter {
             // "middle" — mirrors evaluateChunk: parts[count/2] (0-based) = (count/2)+1 (1-based)
             guard count > 0 else { return nil }
             return (count / 2) + 1
-        case -2:
+        case anySentinel:
             // "any"
             guard count > 0 else { return nil }
             return Int.random(in: 1...count)
         default:
+            if idx < 0 {
+                let resolved = fromEnd(idx, count: count)
+                return resolved >= 1 ? resolved : nil
+            }
             guard idx >= 1 else { return nil }
             return idx
         }
@@ -190,6 +204,95 @@ public enum ChunkWriter {
                 itemDelimiter: itemDelimiter
             )
         }
+    }
+
+    // MARK: - Delete
+
+    /// Remove a chunk from `container`, HyperCard-style:
+    /// - `char`: the characters are removed.
+    /// - `word`: the word(s) and the whitespace that separated them from the
+    ///   next word (or, for the last word, from the previous one) are removed;
+    ///   all other spacing is preserved.
+    /// - `item` / `line`: the element(s) and one adjoining delimiter are removed.
+    ///
+    /// Out-of-range addresses leave the container unchanged.
+    public static func delete(
+        chunkType: ChunkType,
+        indices: ResolvedIndices,
+        container: String,
+        itemDelimiter: String = ","
+    ) -> String {
+        switch chunkType {
+        case .word:
+            return deleteWords(indices: indices, container: container)
+        case .char, .character:
+            var chars = container.map(String.init)
+            guard let (lo, hi) = resolvedBounds(indices, count: chars.count) else { return container }
+            chars.removeSubrange((lo - 1)..<hi)
+            return chars.joined()
+        case .item, .line:
+            var parts = split(container, as: chunkType, itemDelimiter: itemDelimiter)
+            // A trailing delimiter does not create an element (HyperCard).
+            let hadTrailingDelimiter = parts.count > 1 && parts.last == ""
+            if hadTrailingDelimiter { parts.removeLast() }
+            guard let (lo, hi) = resolvedBounds(indices, count: parts.count) else { return container }
+            parts.removeSubrange((lo - 1)..<hi)
+            var joined = join(parts, as: chunkType, itemDelimiter: itemDelimiter)
+            if hadTrailingDelimiter && !parts.isEmpty {
+                joined += chunkType == .line ? "\n" : itemDelimiter
+            }
+            return joined
+        }
+    }
+
+    /// Concrete 1-based inclusive bounds for a delete, or nil when the
+    /// address doesn't exist. Ranges are clamped to the element count.
+    private static func resolvedBounds(_ indices: ResolvedIndices, count: Int) -> (Int, Int)? {
+        guard count > 0 else { return nil }
+        switch indices {
+        case .single(let idx):
+            guard let resolved = resolveSingle(idx, count: count), resolved <= count else { return nil }
+            return (resolved, resolved)
+        case .range(let from, let to):
+            guard let (lo, hi) = resolveRange(from: from, to: to, count: count), lo <= count else { return nil }
+            return (lo, min(hi, count))
+        }
+    }
+
+    private static func isWordSeparator(_ c: Character) -> Bool {
+        c == " " || c == "\t" || c == "\n" || c == "\r"
+    }
+
+    private static func deleteWords(indices: ResolvedIndices, container: String) -> String {
+        // Locate every word's character range in the original string so the
+        // surrounding spacing survives the edit.
+        var ranges: [Range<String.Index>] = []
+        var i = container.startIndex
+        while i < container.endIndex {
+            while i < container.endIndex, isWordSeparator(container[i]) { container.formIndex(after: &i) }
+            guard i < container.endIndex else { break }
+            let start = i
+            while i < container.endIndex, !isWordSeparator(container[i]) { container.formIndex(after: &i) }
+            ranges.append(start..<i)
+        }
+        guard let (lo, hi) = resolvedBounds(indices, count: ranges.count) else { return container }
+        let removeStart: String.Index
+        let removeEnd: String.Index
+        if hi < ranges.count {
+            // Remove through the start of the following word.
+            removeStart = ranges[lo - 1].lowerBound
+            removeEnd = ranges[hi].lowerBound
+        } else if lo > 1 {
+            // Last word(s): remove from the end of the preceding word.
+            removeStart = ranges[lo - 2].upperBound
+            removeEnd = ranges[hi - 1].upperBound
+        } else {
+            removeStart = ranges[lo - 1].lowerBound
+            removeEnd = ranges[hi - 1].upperBound
+        }
+        var copy = container
+        copy.removeSubrange(removeStart..<removeEnd)
+        return copy
     }
 
     // MARK: - Private helpers
@@ -342,11 +445,15 @@ public enum ChunkWriter {
             // "middle" — mirrors evaluateChunk: parts[count/2] (0-based) = (count/2)+1 (1-based)
             guard count > 0 else { return 0 }
             return (count / 2) + 1
-        case -2:
+        case anySentinel:
             // "any" — random valid index
             guard count > 0 else { return 0 }
             return Int.random(in: 1...count)
         default:
+            if idx < 0 {
+                // From the end; callers clamp to [1, count].
+                return fromEnd(idx, count: count)
+            }
             if isFrom {
                 return max(1, idx)
             } else {

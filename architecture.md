@@ -2,7 +2,7 @@
 type: architecture
 title: Hype Architecture
 description: The product and runtime architecture — source of truth for subsystems, persistence, scripting, rendering, AI, and platform footprint.
-updated: 2026-07-12
+updated: 2026-11-27
 ---
 
 # Hype Architecture
@@ -2017,9 +2017,9 @@ is `await ollamaModels()`.
 
 ### 5.6 Editor support
 
-Script editing happens in a dedicated window (`ScriptEditor.swift`,
-~488 LoC). It hosts an `NSTextView` via `HypeTalkTextView.swift`
-(forces light appearance for readability, monospaced 13pt, disables smart
+Script editing happens in a dedicated window (`ScriptEditor.swift`).
+It hosts a TextKit 1 `HypeTalkCodeTextView` via `HypeTalkTextView.swift`
+(theme-driven colors, monospaced, disables smart
 quotes/dashes/auto-correct), with a sidebar of ~50 templates grouped by
 category (Events, Navigation, Variables, Control, SpriteKit, AI, Network, …)
 for quick insertion. The editor also understands scene-level and node-level
@@ -2031,7 +2031,51 @@ surface that owns a behaviour. Syntax highlighting goes through a separate
 (keyword/command/objectType/constant/string/number/comment/operator)
 land on exact character ranges. A `CompletionPopup` table view offers
 arrow-key-navigated, Enter-to-insert completions.
-The right-side Script Editor AI panel submits requests with the canonical
+The editor column is a full code editor: a line-number gutter
+(`HypeTalkLineNumberRulerView`) that marks error lines and selects a line on
+click, a full-width current-line band, a handler jump menu, Find/Replace
+(the text view's find bar), Go to Line (⌘L), Shift Left/Right (⌘[ / ⌘]),
+Comment (⌘/), Format (⌃I), and a status bar with caret line/column, line
+count, and syntax state. Commands edit through `ScriptEditorController`, so
+every change — including AI-applied scripts — is a single undoable edit. The
+pure text operations live in `ScriptEditorText` (unit-tested).
+
+**Syntax checking.** `HypeTalkSyntaxChecker` (HypeCore) reports *every*
+locatable error, not just the parser's first: it runs the real `Parser`,
+then a structural pass that pairs `on`/`function` with `end <name>` (unclosed
+handlers, mismatched/orphan `end`, code before the first handler — each at a
+real line instead of the parser's "line 0"), then parses each handler in
+isolation with statement-level recovery. Diagnostics carry a line and, when
+the failing token can be pinned down, a UTF-16 column/length for the squiggle.
+The editor re-checks 0.6 s after each edit (gutter markers + status bar);
+**Check Syntax** (⌘K) additionally paints error lines, underlines the failing
+token, opens a clickable Problems list (with "Fix with AI"), and jumps to the
+first error. The same checker backs the host validator gate and the
+`check_script` tool, so the main AI chat's retry envelopes also list every
+error. Commands whose first argument is parenthesized
+(`drawDot (x - 1), (y + 2), 10`) parse as commands, matching HyperTalk.
+
+**Conformance corpus.** `HyperTalkConformanceCorpus` (HypeCore) holds 80+
+original HyperTalk programs — chunks, strings, math/precedence, control flow,
+handlers/messages, sorting, and whole programs modeled on idioms from real
+classic stacks — each with its exact expected result.
+`HyperTalkConformanceRunner` runs them through `MessageDispatcher` exactly as a
+button click would; the same corpus backs `HyperTalkConformanceTests`,
+`hypetalk --conformance`, and the generated `HyperTalkConformanceDeck` stack
+(one card per case with Run, plus Run All on the index card).
+
+The right-side Script Editor AI panel runs write/fix requests through
+`ScriptAIVerificationLoop`: the model must return the complete script in a
+```hypetalk-script fence; each draft is auto-repaired (`ScriptAutoFixer`),
+checked (syntax + non-HypeTalk/leaked-token gates), and — if it has problems —
+sent back with every error's line, source text, and the numbered script, up to
+5 drafts. Only a clean script is applied to the editor (undoable); otherwise
+the editor is left unchanged and the last draft is offered with "Use Anyway".
+Handlers the reply omitted are carried over unless the request asks to
+remove/rename/rewrite. Questions are answered normally, with "Insert Example
+at Cursor" for code samples. An open editor also follows external changes to
+its target's script (e.g. the main AI chat storing a verified script).
+The panel submits requests with the canonical
 `HypeTalkGuide.llmContext` in the system prompt, supports microphone input with
 ~3.5 seconds of silence before auto-submit, and tracks the in-flight model task
 so the visible Stop button can cancel the current request. Its prompt input uses

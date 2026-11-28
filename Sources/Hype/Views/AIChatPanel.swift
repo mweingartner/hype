@@ -1669,7 +1669,7 @@ struct AIChatPanel: View {
         // budget (see AIPromptBudget in HypeCore). The trim preserves
         // the system prompt at index 0 and the message we just
         // appended, and drops older middle messages as needed.
-        conversationMessages = AIPromptBudget.trimToFit(conversationMessages)
+        conversationMessages = AIPromptBudget.trimToFit(conversationMessages, maxCharacters: AIPromptBudget.activeBudgetCharacters())
 
         // Track the "active" card ID — updates when AI creates a new card
         var activeCardId = cardId
@@ -1700,7 +1700,7 @@ struct AIChatPanel: View {
             // loop; trimming here ensures we never exceed the prompt
             // budget on the next request even if a prior round added
             // a lot of bytes.
-            conversationMessages = AIPromptBudget.trimToFit(conversationMessages)
+            conversationMessages = AIPromptBudget.trimToFit(conversationMessages, maxCharacters: AIPromptBudget.activeBudgetCharacters())
 
             do {
                 let baseTools = spriteKitRoute.isSpriteKitRequest
@@ -2157,7 +2157,7 @@ struct AIChatPanel: View {
         // Attempt loop starts at 2 because attempt 1 is the one that produced `initialRefusal`.
         for attempt in 2...cfg.maxAttempts {
             iterationStatus?.attemptNumber = attempt
-            conversationMessages = AIPromptBudget.trimToFit(conversationMessages)
+            conversationMessages = AIPromptBudget.trimToFit(conversationMessages, maxCharacters: AIPromptBudget.activeBudgetCharacters())
 
             let response: OllamaChatResponse
             do {

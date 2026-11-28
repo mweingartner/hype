@@ -70,9 +70,16 @@ struct HypeTalkGuideTests {
         // prevents the AI from refusing or mis-generating working commands,
         // which is the explicit reason for this increase.
         //
+        //   84 KB → 90 KB (2026-11-27, interpreter hardening): new
+        //     "## Writing scripts that run — verified rules" section (every
+        //     rule backed by HyperTalkConformanceCorpus), corrected `return`
+        //     / chunk-position / rounding guidance, and JS-ism AVOID bullets.
+        //     Local Ollama models now load with a 1M-token window, so ~5 KB
+        //     of rules that prevent broken scripts is cheap insurance.
+        //
         // Raise the budget deliberately if future additions justify
         // it, but only with an accompanying note on the tradeoff.
-        #expect(HypeTalkGuide.llmContext.count < 86016,
+        #expect(HypeTalkGuide.llmContext.count < 92160,
                 "HypeTalkGuide.llmContext is \(HypeTalkGuide.llmContext.count) characters — bump the budget intentionally if this is expected")
     }
 

@@ -350,6 +350,11 @@ public enum HypeTalkGuide {
             put items 2 to -1 of "a,b,c,d" into s                       -- "b,c,d" (negative = from end)
             put chars 1 to 5 of "hello world" into s                    -- "hello"
 
+        **Positions** may be expressions (`item i + 1 of list`, `char n - 1 to n of s`). Negative positions count from the end: `item -1` is the last item, `char -3 to -1` the last three characters.
+        **Precedence:** the container after `of` is a single value, so `word 1 of a & b` is `(word 1 of a) & b`. Parenthesize a computed container: `word 1 of (a & b)`.
+        **Counting:** `the number of items of "a,b,"` is 2 (a trailing delimiter adds nothing), `the number of items of empty` is 0, and words are separated by spaces, tabs, and returns.
+        **Deleting:** `delete word 2 of x`, `delete the last char of s`, `delete line i of field "log"`, `delete item 3 of list` remove the chunk and its separator.
+
         **Ordinals:** `first`, `second`, `third`, ..., `last`, `middle`, `any` work in place of a numeric index.
             put the first word of s into firstWord
             put the last item of "a,b,c" into x       -- "c"
@@ -423,12 +428,16 @@ public enum HypeTalkGuide {
               add 1 to x
             end repeat
 
+            repeat for each item n in "3,5,8" -- iterate chunks: char/word/item/line
+              add n to total
+            end repeat
+
         **Loop control & handler control:**
             exit repeat        -- break out of the innermost repeat
             next repeat        -- continue at the top of the loop
             exit mouseUp       -- stop this handler (must name the handler)
             pass mouseUp       -- stop this handler AND let the next handler in the chain see the message
-            return x           -- exit this handler with a value (caller reads it via `the result` only on user functions; for messages, the value is discarded)
+            return x           -- in a `function`, x is the call's value; in an `on` handler, x becomes `the result` for the caller
 
         **Dynamic eval:**
             do "put 1 + 1 into x"  -- evaluate a string as HypeTalk in the current handler
@@ -1179,13 +1188,14 @@ public enum HypeTalkGuide {
         **Numeric:**
             random(N)            -- random integer in [1, N]
             abs(x)               -- absolute value
-            round(x) trunc(x)    -- nearest integer / drop fraction
+            round(x) trunc(x)    -- nearest integer (exact .5 rounds to EVEN, like HyperCard: round(2.5)=2, round(3.5)=4) / drop fraction
             sqrt(x)
             sin(x) cos(x) tan(x) atan(x)        -- radians
             exp(x) exp1(x) exp2(x)              -- e^x, e^x - 1, 2^x
             ln(x) ln1(x) log2(x)                -- natural log, ln(1+x), log base 2
-            min(a, b, ...)  max(a, b, ...)      -- 1+ args
-            sum(a, b, ...)  average(a, b, ...)  -- 1+ args
+            min(a, b, ...)  max(a, b, ...)      -- 1+ args; any arg may be a comma list: max(myList)
+            sum(a, b, ...)  average(a, b, ...)  -- 1+ args; comma lists expand the same way
+        Arithmetic results keep up to 15 significant digits with float noise removed: `0.1 + 0.2` is `0.3`, `1 / 3` is `0.333333333333333`. Use `round(x * 100) / 100` for display precision.
             annuity(rate, periods)              -- HyperTalk financial helper
             compound(rate, periods)             -- HyperTalk financial helper
 
@@ -1277,6 +1287,9 @@ public enum HypeTalkGuide {
         - **`return` at top level of a handler** is fine, but a handler body is not a function body — use `exit <name>` to stop early.
         - **`elseif` as one word** is not canonical. Write `else if x = 1 then` with a space, or use a nested `if` on the next line with its own `end if`.
         - **`x starts with "foo"` / `x ends with "foo"`** are NOT operators. Use `char 1 to 3 of x is "foo"` for prefix, `char -3 to -1 of x is "foo"` for suffix, or `x contains "foo"` if position doesn't matter.
+        - **Assignment is `put`, never `=`.** `x = 5` on its own line is a comparison, not an assignment. Write `put 5 into x`. There is no `++`, `+=`, `-=`: use `add 1 to x`, `subtract 2 from x`, `multiply x by 3`.
+        - **No braces, semicolons, or C-style loops.** `for (i = 0; …)`, `while (…) {`, and `foreach` don't exist. Use `repeat with i = 1 to n … end repeat`, `repeat while cond … end repeat`, or `repeat for each item x in list … end repeat`.
+        - **User functions need parentheses at the call:** `put double(4) into x`, `if ready() then …` — even with no arguments. A bare `double 4` sends a COMMAND `double`, which only an `on double` handler answers.
         - **`set the word 3 of field "X" to "Hi"`** is a parse error. Use `put "Hi" into word 3 of field "X"` instead — chunk writes require `put`, not `set`.
         - **`put "Hi" before/after/into word N of field "X"`** is fully supported. All chunk types (word, char, item, line) work with `put into`, `put before`, and `put after`.
         - **`do "put 5 into x"`** evaluates real HypeTalk — it is NOT a no-op. Prefer inlining code directly; use `do` only when the script text is dynamic at runtime.
@@ -1292,6 +1305,19 @@ public enum HypeTalkGuide {
         - **`the velocityX of physicsBody of sprite "X"`** is tolerated (the parser drops the `physicsBody` wrapper) but the canonical form is `the velocityX of sprite "X"` — physics properties live directly on sprite nodes in HypeTalk.
         - **Comparing `me` to a string name:** `if me is "OK" then ...` will never match. `me` is a UUID; compare with `the name of me` instead.
         - **Boolean-y strings like `"yes"`, `"on"`:** these are FALSY. Only `"true"` (case-insensitive) and non-zero numbers are truthy. Compare explicitly: `if x is "yes" then`.
+
+        ## Writing scripts that run — verified rules
+        Every rule below is exercised by Hype's HyperTalk conformance corpus (`HyperTalkConformanceCorpus`), so scripts that follow them parse and behave as described.
+        - **Two kinds of handlers.** `on name a, b … end name` answers a message/command; call it as a statement: `name 1, 2` (a parenthesized first argument is fine: `drawDot (x - 1), (y + 1), 10`). `function name a, b … return v … end name` computes a value; call it in an expression: `put name(1, 2) into r`. A function or command defined in the same script, or anywhere up the message path (card, background, stack), is found automatically.
+        - **`return` in an `on` handler sets `the result`:** `doubleIt 21` then `put the result into r` gives 42. In a `function`, `return v` is the call's value.
+        - **Parameters:** missing arguments are empty; `the paramCount` and `param(n)` read the actual arguments. Locals are private to each handler call; share state through `global name` (declare it in EVERY handler that uses it) or through fields.
+        - **Unassigned locals read as empty**, so `put r & x into r` accumulates without initialization. Still initialize counters explicitly (`put 0 into total`) for clarity.
+        - **`if` forms:** single-line `if c then stmt [else stmt]`; block `if c then` … `[else if c2 then …]` … `[else …]` … `end if`. A block `if` may also close with a single-line `else stmt` and no `end if`. `then` may start the next line. Every `repeat` block ends with `end repeat`; every handler with `end <its own name>`.
+        - **`send "msg a,b" to <target>`** dispatches `msg` with parameters "a" and "b". `do "statements"` runs text in the current handler; `value("expr")` evaluates an expression string.
+        - **Sorting:** `sort lines of v [ascending|descending] [text|numeric] [by <key using each>]`, e.g. `sort lines of v numeric descending by item 2 of each`. `sort items of v …` works the same way.
+        - **Chunk arithmetic:** `add 10 to item 2 of totals`, `multiply word 1 of field "n" by 2` — the arithmetic commands accept any container, including chunks and fields.
+        - **Variable names:** any word that is not a constant works, including command words like `status`, `body`, `file`, `report`. Avoid constants (`empty`, `return`, `tab`, `quote`, `space`, `comma`, `pi`, `zero`…`ten`) and built-in function names.
+        - **Line breaks in text:** build multi-line text with `& return &`. CR and LF are both line breaks for `line N of`, `the number of lines`, and `sort lines`.
 
         ## Generation rules
         - Wrap handler bodies in `on <name> ... end <name>` blocks. The only exception is a bare command passed as a button's `script` tool argument (e.g. `go next`), which Hype auto-wraps in `on mouseUp ... end mouseUp`.

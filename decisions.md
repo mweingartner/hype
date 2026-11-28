@@ -2,7 +2,7 @@
 type: decisions
 title: Hype Decisions & Guardrails
 description: Durable product-behavior and build guardrails (persistence, scripting, AI tooling, providers, runtime) — mandatory for substantive changes.
-updated: 2026-07-12
+updated: 2026-11-27
 ---
 
 # decisions.md
@@ -47,6 +47,11 @@ document semantics.
 ## HypeTalk Behavior Guardrails
 
 - Generated, imported, or migrated scripts must parse through the existing parser and validator path before they are accepted as working output.
+- AI-written scripts are never put into the Script Editor unverified: the Script Editor AI's drafts must pass `HypeTalkSyntaxChecker` (the real parser) plus the host gate's language-leak checks, and failures are sent back to the model with every error's line until clean or the attempt budget runs out. An unverified draft may only be applied by an explicit user action ("Use Anyway"), which highlights its remaining errors. Applying a script must be a single undoable edit and must not silently drop handlers the reply omitted.
+- `HyperTalkConformanceCorpus` is the executable statement of HypeTalk semantics. Every case must pass (`HyperTalkConformanceTests`, `hypetalk --conformance`), interpreter changes must keep it green, and new language behavior should land with a corpus case. `TestStacks/HyperTalkConformanceDeck.hype` (regenerate with `hypetalk --write-conformance-deck <path>`) is the interactive copy.
+- HyperCard semantics Hype follows: user function calls start at `me` and follow the message path; `round` is half-to-even; a chunk's container after `of` is a single factor while positions may be arithmetic expressions; trailing delimiters add no item/line and empty has zero chunks; `delete <chunk>` removes the chunk and its separator; arithmetic commands accept any container; `send "msg a,b"` passes parameters; sort modifiers follow the container; `then` may start the next line; command words and domain nouns (`status`, `body`, `file`…) are valid variable names; after `go` inside a handler, later statements resolve `this card`, part references, and `send` targets on the card it went to (dynamic path); part references (`button "Run"`, `field 2`) resolve on the current card and its background before any stack-wide fallback; `card N` is never matched against parts; `the number of this card` is the card's position.
+- Deliberate deviations from HyperCard, chosen for safety with existing stacks and AI-written scripts: an unassigned local reads as empty (not as its own name; unquoted *object names* such as `field Scratch` still resolve); arithmetic results keep 15 significant digits with binary noise removed instead of applying `numberFormat` (values are strings, so 6-decimal display formatting would destroy precision in chained math); negative chunk positions count from the end (LiveCode-style), with `any` encoded by a dedicated sentinel.
+- Syntax diagnostics must agree with what the interpreter accepts: the checker's fast path is the real `Parser`, and its extra passes only localize errors the parser already rejects — they never reject a script the parser accepts.
 - Add parser/interpreter tests for new grammar, commands, properties, events, or legacy compatibility behavior.
 - Do not silently swallow script errors. Route parse/runtime errors through existing logging and UI notification paths.
 - Preserve HyperCard-style semantics where they exist in Hype: message dispatch, pass-up behavior, container ownership, and stack/card/background/object introspection.

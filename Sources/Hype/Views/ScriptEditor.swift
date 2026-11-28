@@ -322,12 +322,31 @@ struct ScriptEditor: View {
     @AppStorage("hypeAppScript") private var hypeAppScript: String = ""
     @State private var scriptText: String = ""
     @State private var selectedRange: NSRange = NSRange(location: 0, length: 0)
+    /// Runtime error banner text (from a script failure that opened this
+    /// editor). Syntax problems use `diagnostics` instead.
     @State private var errorMessage: String?
     @State private var selectedCategory: String = "Events"
-    /// The 1-based line number currently highlighted as an error. When
-    /// set, `HypeTalkTextView` draws a red background on that line and
-    /// scrolls it into view. Cleared when the user edits the script.
+    /// The 1-based line number currently highlighted as a runtime error.
+    /// Cleared when the user edits the script.
     @State private var errorHighlightLine: Int? = nil
+
+    @StateObject private var editorController = ScriptEditorController()
+    /// Current syntax problems. Kept up to date by a debounced live check
+    /// so the gutter and status bar always reflect the script; painted
+    /// inline (line background + squiggle + problem list) once the user
+    /// runs Check Syntax, until every error is fixed.
+    @State private var diagnostics: [HypeTalkDiagnostic] = []
+    @State private var showsInlineDiagnostics = false
+    @State private var showProblems = false
+    @State private var hasLiveResult = false
+    @State private var liveCheckTask: Task<Void, Never>?
+    /// Transient confirmation ("No syntax errors") shown after a check.
+    @State private var checkFlash: String?
+    @State private var flashTask: Task<Void, Never>?
+    @State private var showGoToLine = false
+    @State private var goToLineText = ""
+    /// Prompt queued for the Script AI pane (e.g. "Fix with AI").
+    @State private var queuedAIPrompt: String?
 
     private var resolvedTarget: ScriptTarget? {
         scriptEditorResolvedTarget(in: document.document, target: target, partId: partId)
@@ -337,31 +356,19 @@ struct ScriptEditor: View {
         document.document.parts.map { $0.name }.filter { !$0.isEmpty }
     }
 
+    private var handlerEntries: [ScriptEditorText.HandlerEntry] {
+        ScriptEditorText.handlers(in: scriptText)
+    }
+
     var body: some View {
         HSplitView {
             // Left: Command palette
             commandPalette
-                .frame(width: 180)
+                .frame(minWidth: 150, idealWidth: 180, maxWidth: 240)
 
-            // Right: Code editor
+            // Center: Code editor
             VStack(spacing: 0) {
-                // Toolbar — themed so swapping themes also retints
-                // the script editor's top bar to match the rest of
-                // the chrome.
-                HStack {
-                    Text("Script Editor")
-                        .font(.headline)
-                    Spacer()
-                    Button("Comment") { toggleComment() }
-                        .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.comment"))
-                    Button("Check Syntax") { checkSyntax() }
-                        .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.checkSyntax"))
-                    Button("Format") { reformatScript() }
-                        .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.format"))
-                }
-                .padding(8)
-                .background(hypeTheme.toolbarBackground.swiftUIColor)
-                .environment(\.colorScheme, hypeTheme.toolbarColorScheme)
+                editorToolbar
 
                 // Editor — picks up the active theme's script
                 // sub-palette via the cascade-resolved hypeTheme
@@ -372,39 +379,60 @@ struct ScriptEditor: View {
                     partNames: partNames,
                     errorHighlightLine: $errorHighlightLine,
                     accessibilityIdentifier: HypeAccessibilityID.scriptEditorText,
-                    scriptTheme: hypeTheme.scriptTheme
+                    scriptTheme: hypeTheme.scriptTheme,
+                    diagnostics: diagnostics,
+                    showsInlineDiagnostics: showsInlineDiagnostics,
+                    controller: editorController
                 )
-                    .frame(minHeight: 200)
+                .frame(minHeight: 200)
 
-                // Error display — kept semantically red but pulls
-                // the tint from the active script theme so the
-                // banner blends with whatever script-editor palette
-                // the user has chosen.
+                // Runtime error banner — kept semantically red but
+                // tinted from the active script theme.
                 if let error = errorMessage {
-                    Text(error)
-                        .foregroundColor(.red)
-                        .font(.system(size: 11))
-                        .padding(4)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(hypeTheme.scriptTheme.error.swiftUIColor.opacity(0.15))
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                        Text(error)
+                            .textSelection(.enabled)
+                        Spacer()
+                        if let line = errorHighlightLine {
+                            Button("Show Line \(line)") { editorController.goToLine(line) }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                    .foregroundColor(.red)
+                    .font(.system(size: 11))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(hypeTheme.scriptTheme.error.swiftUIColor.opacity(0.15))
+                    .accessibilityIdentifier("scriptEditor.runtimeError")
                 }
+
+                if showsInlineDiagnostics && showProblems && !diagnostics.isEmpty {
+                    problemsList
+                }
+
+                statusBar
             }
+            .frame(minWidth: 360)
 
             ScriptEditorAIView(
                 document: $document,
                 scriptText: $scriptText,
                 selectedRange: $selectedRange,
-                target: resolvedTarget
+                target: resolvedTarget,
+                onApplyScript: { script, verified in applyAIScript(script, verified: verified) },
+                onInsertSnippet: { snippet in insertSnippet(snippet) },
+                queuedPrompt: $queuedAIPrompt
             )
-            .frame(width: 300)
+            .frame(minWidth: 240, idealWidth: 300, maxWidth: 480)
             .accessibilityIdentifier(HypeAccessibilityID.scriptEditorAI)
         }
         .onAppear {
             loadScript()
+            runLiveCheck()
             // Seed the runtime-error highlight and banner from the
-            // values passed in by `openScriptEditorWindow`. We only
-            // read these on first appearance — subsequent edits
-            // clear the highlight via `onChange(of: scriptText)`.
+            // values passed in by `openScriptEditorWindow`.
             if let line = initialErrorLine, line > 0 {
                 errorHighlightLine = line
             }
@@ -413,23 +441,32 @@ struct ScriptEditor: View {
             }
         }
         .onChange(of: partId) { _, _ in loadScript() }
-        .onChange(of: resolvedTarget?.identityKey) { _, _ in loadScript() }
+        .onChange(of: resolvedTarget?.identityKey) { _, _ in
+            loadScript()
+            resetDiagnostics()
+            runLiveCheck()
+        }
         .onChange(of: scriptText) { _, _ in
             // Once the user starts editing, the runtime error
-            // location is no longer reliable — clear the highlight
-            // and banner so they don't mislead the user into
-            // thinking the red line is still the problem.
+            // location is no longer reliable — clear it.
             errorHighlightLine = nil
             errorMessage = nil
             applyScript()
+            scheduleLiveCheck()
+        }
+        .onChange(of: storedScript) { _, newValue in
+            // Another surface (the main AI chat, the message box, an
+            // undo in the stack) changed this object's script while the
+            // editor is open — show the new text instead of letting a
+            // stale buffer overwrite it.
+            if newValue != scriptText {
+                scriptText = newValue
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .refreshScriptError)) { notification in
             // A repeated runtime error fired for the same target
             // while this editor is already on screen. Refresh our
-            // highlight and banner instead of letting
-            // openScriptEditorWindow open a duplicate window.
-            // The identityKey filter prevents a stale editor for
-            // some other part from being repurposed.
+            // highlight and banner instead of opening a duplicate.
             guard let myKey = identityKey else { return }
             let info = notification.userInfo ?? [:]
             guard let theirKey = info["identityKey"] as? String,
@@ -441,7 +478,11 @@ struct ScriptEditor: View {
                 errorMessage = msg
             }
         }
-        .onDisappear { applyScript() }
+        .onDisappear {
+            liveCheckTask?.cancel()
+            flashTask?.cancel()
+            applyScript()
+        }
         // Outer surface — paint the chrome with the inspector
         // background token so the whole editor window picks up
         // theme swaps (split-view background, list background).
@@ -451,6 +492,272 @@ struct ScriptEditor: View {
         .environment(\.colorScheme, hypeTheme.chromeColorScheme)
         .accessibilityLabel("Script Editor")
         .accessibilityIdentifier(HypeAccessibilityID.scriptEditor)
+    }
+
+    // MARK: - Toolbar
+
+    private var editorToolbar: some View {
+        HStack(spacing: 6) {
+            handlersMenu
+
+            Spacer(minLength: 4)
+
+            // Wide editor columns show text labels; narrow ones collapse
+            // Comment and Format to icons so "Check Syntax" is never
+            // truncated.
+            ViewThatFits(in: .horizontal) {
+                toolbarButtons(compact: false)
+                toolbarButtons(compact: true)
+            }
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(hypeTheme.toolbarBackground.swiftUIColor)
+        .environment(\.colorScheme, hypeTheme.toolbarColorScheme)
+    }
+
+    private func toolbarButtons(compact: Bool) -> some View {
+        HStack(spacing: 6) {
+                Button { editorController.showFind() } label: {
+                    Image(systemName: "magnifyingglass")
+                }
+                .help("Find and Replace (⌘F)")
+                .accessibilityLabel("Find")
+                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.find"))
+
+                Button { showGoToLine = true } label: {
+                    Image(systemName: "arrow.right.to.line")
+                }
+                .keyboardShortcut("l", modifiers: .command)
+                .help("Go to Line… (⌘L)")
+                .accessibilityLabel("Go to Line")
+                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.goToLine"))
+                .popover(isPresented: $showGoToLine, arrowEdge: .bottom) { goToLinePopover }
+
+                Button { shiftIndent(right: false) } label: {
+                    Image(systemName: "decrease.indent")
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .help("Shift Left (⌘[)")
+                .accessibilityLabel("Shift Left")
+                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.outdent"))
+
+                Button { shiftIndent(right: true) } label: {
+                    Image(systemName: "increase.indent")
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .help("Shift Right (⌘])")
+                .accessibilityLabel("Shift Right")
+                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.indent"))
+
+                Button { toggleComment() } label: {
+                    if compact {
+                        Text("--").font(.system(size: 12, weight: .semibold, design: .monospaced))
+                    } else {
+                        Text("Comment")
+                    }
+                }
+                    .keyboardShortcut("/", modifiers: .command)
+                    .accessibilityLabel("Comment")
+                    .help("Comment or Uncomment Selected Lines (⌘/)")
+                    .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.comment"))
+
+                Button { reformatScript() } label: {
+                    if compact {
+                        Image(systemName: "text.alignleft")
+                    } else {
+                        Text("Format")
+                    }
+                }
+                    .keyboardShortcut("i", modifiers: .control)
+                    .accessibilityLabel("Format")
+                    .help("Re-indent the Script (⌃I)")
+                    .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.format"))
+
+                Button { checkSyntax() } label: {
+                    Label("Check Syntax", systemImage: "checkmark.seal")
+                }
+                .keyboardShortcut("k", modifiers: .command)
+                .help("Check Syntax with the HypeTalk Interpreter (⌘K)")
+                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.checkSyntax"))
+                    }
+        .fixedSize()
+    }
+
+    private var handlersMenu: some View {
+        Menu {
+            if handlerEntries.isEmpty {
+                Text("No handlers")
+            } else {
+                ForEach(handlerEntries) { entry in
+                    Button("\(entry.keyword) \(entry.name)  —  line \(entry.line)") {
+                        editorController.goToLine(entry.line)
+                    }
+                }
+            }
+        } label: {
+            Label(currentHandlerTitle, systemImage: "list.bullet.indent")
+                .font(.system(size: 12, weight: .semibold))
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Jump to a handler")
+        .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.handlers"))
+    }
+
+    /// Name of the handler containing the caret, for the jump menu label.
+    private var currentHandlerTitle: String {
+        let caret = editorController.caretLine
+        guard let entry = handlerEntries.last(where: { $0.line <= caret }) else {
+            return handlerEntries.isEmpty ? "Script Editor" : "Handlers"
+        }
+        return "\(entry.keyword) \(entry.name)"
+    }
+
+    private var goToLinePopover: some View {
+        HStack(spacing: 6) {
+            Text("Line:")
+            TextField("1–\(editorController.lineCount)", text: $goToLineText)
+                .frame(width: 70)
+                .onSubmit { performGoToLine() }
+            Button("Go") { performGoToLine() }
+                .keyboardShortcut(.defaultAction)
+        }
+        .padding(10)
+    }
+
+    private func performGoToLine() {
+        if let line = Int(goToLineText.trimmingCharacters(in: .whitespaces)) {
+            editorController.goToLine(line)
+        }
+        showGoToLine = false
+        goToLineText = ""
+    }
+
+    // MARK: - Problems list & status bar
+
+    private var problemsList: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Problems")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("\(diagnostics.count)")
+                    .font(.system(size: 10, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .background(Capsule().fill(Color.red.opacity(0.2)))
+                Spacer()
+                Button {
+                    queuedAIPrompt = "Fix every syntax error in this script. Keep its behavior and all handlers the same."
+                } label: {
+                    Label("Fix with AI", systemImage: "wand.and.sparkles")
+                }
+                .buttonStyle(.borderless)
+                .help("Ask Script AI to fix these errors; its fix is re-checked before it is applied")
+                .accessibilityIdentifier("scriptEditor.problems.fixWithAI")
+                Button {
+                    showProblems = false
+                } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.borderless)
+                .help("Hide problems")
+            }
+            .font(.system(size: 11))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(diagnostics) { diagnostic in
+                        Button {
+                            editorController.goToLine(
+                                diagnostic.line,
+                                column: diagnostic.column,
+                                length: diagnostic.length
+                            )
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Image(systemName: "xmark.octagon.fill")
+                                    .foregroundColor(.red)
+                                Text("Line \(diagnostic.line)")
+                                    .monospacedDigit()
+                                    .foregroundColor(.secondary)
+                                    .frame(width: 58, alignment: .leading)
+                                Text(diagnostic.message)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .font(.system(size: 11))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Go to line \(diagnostic.line)")
+                        .accessibilityIdentifier("scriptEditor.problem.\(diagnostic.line)")
+                    }
+                }
+            }
+            .frame(maxHeight: 120)
+        }
+        .background(hypeTheme.scriptTheme.error.swiftUIColor.opacity(0.08))
+        .overlay(Rectangle().frame(height: 1).foregroundColor(Color.red.opacity(0.25)), alignment: .top)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scriptEditor.problems")
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 10) {
+            syntaxStatus
+            Spacer()
+            if editorController.selectionLength > 0 {
+                Text("\(editorController.selectionLength) selected")
+                    .foregroundColor(.secondary)
+            }
+            Text("Ln \(editorController.caretLine), Col \(editorController.caretColumn)")
+                .monospacedDigit()
+            Text("\(editorController.lineCount) line\(editorController.lineCount == 1 ? "" : "s")")
+                .monospacedDigit()
+                .foregroundColor(.secondary)
+        }
+        .font(.system(size: 11))
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .background(hypeTheme.toolbarBackground.swiftUIColor)
+        .environment(\.colorScheme, hypeTheme.toolbarColorScheme)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("scriptEditor.statusBar")
+    }
+
+    @ViewBuilder
+    private var syntaxStatus: some View {
+        if let flash = checkFlash {
+            Label(flash, systemImage: "checkmark.circle.fill")
+                .foregroundColor(.green)
+                .accessibilityIdentifier("scriptEditor.syntaxStatus")
+        } else if !diagnostics.isEmpty {
+            Button {
+                showsInlineDiagnostics = true
+                showProblems.toggle()
+                if showProblems, let first = diagnostics.first {
+                    editorController.goToLine(first.line, column: first.column, length: first.length)
+                }
+            } label: {
+                Label(
+                    "\(diagnostics.count) syntax error\(diagnostics.count == 1 ? "" : "s")",
+                    systemImage: "xmark.octagon.fill"
+                )
+                .foregroundColor(.red)
+            }
+            .buttonStyle(.borderless)
+            .help(showProblems ? "Hide the problem list" : "Show the problem list")
+            .accessibilityIdentifier("scriptEditor.syntaxStatus")
+        } else if hasLiveResult && !scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            Label("No syntax errors", systemImage: "checkmark.circle")
+                .foregroundColor(.secondary)
+                .accessibilityIdentifier("scriptEditor.syntaxStatus")
+        }
     }
 
     // MARK: - Command Palette
@@ -489,19 +796,45 @@ struct ScriptEditor: View {
         scriptTemplates.filter { $0.category == category }
     }
 
+    /// Insert a palette template at the cursor as one undoable edit. An
+    /// empty script is replaced outright; otherwise the template goes on
+    /// its own line(s) at the caret, matching the current line's indent.
     private func insertTemplate(_ template: ScriptTemplate) {
-        // If the editor is empty and the template is a handler block, replace entirely
         let trimmed = scriptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty && template.code.hasPrefix("on ") {
-            scriptText = template.code
-        } else if trimmed.isEmpty {
-            scriptText = template.code
-        } else {
-            // Insert at end with a newline
-            if !scriptText.hasSuffix("\n") {
-                scriptText += "\n"
+        if trimmed.isEmpty {
+            if !editorController.replaceAll(with: template.code, actionName: "Insert \(template.name)") {
+                scriptText = template.code
             }
-            scriptText += "  " + template.code
+            return
+        }
+        let ns = scriptText as NSString
+        let selection = editorController.selection
+        guard selection.location <= ns.length else { return }
+        let lineRange = ns.lineRange(for: NSRange(location: selection.location, length: 0))
+        let currentLine = ns.substring(with: lineRange).trimmingCharacters(in: .newlines)
+        let indent = String(currentLine.prefix(while: { $0 == " " }))
+        let indented = template.code
+            .components(separatedBy: "\n")
+            .map { $0.isEmpty ? $0 : indent + $0 }
+            .joined(separator: "\n")
+
+        let lineEnd = lineRange.location + (currentLine as NSString).length
+        if currentLine.trimmingCharacters(in: .whitespaces).isEmpty {
+            // Blank line: fill it in place (its newline is kept).
+            let range = NSRange(location: lineRange.location, length: lineEnd - lineRange.location)
+            if !editorController.replace(range: range, with: indented, actionName: "Insert \(template.name)",
+                                         select: NSRange(location: range.location + (indented as NSString).length, length: 0)) {
+                scriptText = ns.replacingCharacters(in: range, with: indented)
+            }
+            return
+        }
+        // Otherwise insert on a new line after the caret's line.
+        let location = lineEnd
+        let insertion = "\n" + indented
+        if !editorController.replace(range: NSRange(location: location, length: 0), with: insertion,
+                                     actionName: "Insert \(template.name)",
+                                     select: NSRange(location: location + (insertion as NSString).length, length: 0)) {
+            scriptText = ns.replacingCharacters(in: NSRange(location: location, length: 0), with: insertion)
         }
     }
 
@@ -590,78 +923,25 @@ struct ScriptEditor: View {
     }
 
     private func toggleComment() {
-        let nsString = scriptText as NSString
-        let totalLength = nsString.length
+        editorController.apply(
+            ScriptEditorText.toggleComment(text: scriptText, selection: editorController.selection),
+            actionName: "Comment"
+        )
+    }
 
-        // Determine which lines are affected by the selection
-        let selRange: NSRange
-        if selectedRange.length > 0 {
-            // Use selected range
-            selRange = selectedRange
-        } else if selectedRange.location <= totalLength {
-            // No selection — use the line the cursor is on
-            selRange = nsString.lineRange(for: NSRange(location: selectedRange.location, length: 0))
-        } else {
-            return
-        }
-
-        // Expand selection to full lines
-        let lineRange = nsString.lineRange(for: selRange)
-        let selectedText = nsString.substring(with: lineRange)
-        let lines = selectedText.components(separatedBy: "\n")
-
-        // Check if all non-empty selected lines are commented
-        let nonEmptyLines = lines.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-        let allCommented = !nonEmptyLines.isEmpty && nonEmptyLines.allSatisfy {
-            $0.trimmingCharacters(in: .whitespaces).hasPrefix("--")
-        }
-
-        let newLines: [String]
-        if allCommented {
-            // Uncomment: remove "-- " or "--" from each line
-            newLines = lines.map { line in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard trimmed.hasPrefix("--") else { return line }
-                if let range = line.range(of: "-- ") {
-                    var m = line; m.removeSubrange(range); return m
-                } else if let range = line.range(of: "--") {
-                    var m = line; m.removeSubrange(range); return m
-                }
-                return line
-            }
-        } else {
-            // Comment: add "-- " after leading whitespace
-            newLines = lines.map { line in
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                guard !trimmed.isEmpty else { return line }
-                let indent = String(line.prefix(while: { $0 == " " }))
-                return indent + "-- " + trimmed
-            }
-        }
-
-        let replacement = newLines.joined(separator: "\n")
-        scriptText = nsString.replacingCharacters(in: lineRange, with: replacement)
+    private func shiftIndent(right: Bool) {
+        editorController.apply(
+            ScriptEditorText.shiftIndent(text: scriptText, selection: editorController.selection, right: right),
+            actionName: right ? "Shift Right" : "Shift Left"
+        )
     }
 
     private func reformatScript() {
-        let lines = scriptText.components(separatedBy: "\n")
-        var result: [String] = []
-        var indentLevel = 0
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { result.append(""); continue }
-            let lower = trimmed.lowercased()
-            // Decrease indent BEFORE writing: end, else
-            if lower.hasPrefix("end ") || lower == "else" {
-                indentLevel = max(0, indentLevel - 1)
-            }
-            result.append(String(repeating: "  ", count: indentLevel) + trimmed)
-            // Increase indent AFTER writing: on, repeat, function, if...then (multiline), else
-            if lower.hasPrefix("on ") || lower.hasPrefix("repeat") || lower.hasPrefix("function ") || lower == "else" || (lower.hasPrefix("if ") && lower.hasSuffix("then")) {
-                indentLevel += 1
-            }
+        let formatted = ScriptEditorText.reformat(scriptText)
+        guard formatted != scriptText else { return }
+        if !editorController.replaceAll(with: formatted, actionName: "Format Script") {
+            scriptText = formatted
         }
-        scriptText = result.joined(separator: "\n")
     }
 
     private func defaultTemplate(for target: ScriptTarget?) -> String {
@@ -700,20 +980,126 @@ struct ScriptEditor: View {
         }
     }
 
+    // MARK: - Syntax checking
+
+    /// Check Syntax: run the HypeTalk checker, highlight every error
+    /// inline, list them, and jump to the first.
     private func checkSyntax() {
-        let trimmed = scriptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            errorMessage = nil
-            return
+        liveCheckTask?.cancel()
+        let found = HypeTalkSyntaxChecker.check(scriptText)
+        diagnostics = found
+        hasLiveResult = true
+        if let first = found.first {
+            showsInlineDiagnostics = true
+            showProblems = true
+            editorController.goToLine(first.line, column: first.column, length: first.length)
+        } else {
+            showsInlineDiagnostics = false
+            showProblems = false
+            flash(scriptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  ? "Script is empty"
+                  : "No syntax errors")
         }
-        var lexer = Lexer(source: scriptText)
-        let tokens = lexer.tokenize()
-        var parser = Parser(tokens: tokens)
-        do {
-            let _ = try parser.parse()
-            errorMessage = nil
-        } catch {
-            errorMessage = error.localizedDescription
+    }
+
+    /// Debounced re-check while typing. Keeps the gutter and status bar
+    /// current; inline highlights (if a check turned them on) follow along
+    /// and switch off once everything is fixed.
+    private func scheduleLiveCheck() {
+        liveCheckTask?.cancel()
+        liveCheckTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard !Task.isCancelled else { return }
+            runLiveCheck()
+        }
+    }
+
+    private func runLiveCheck() {
+        diagnostics = HypeTalkSyntaxChecker.check(scriptText)
+        hasLiveResult = true
+        if diagnostics.isEmpty {
+            showsInlineDiagnostics = false
+            showProblems = false
+        }
+    }
+
+    private func resetDiagnostics() {
+        diagnostics = []
+        showsInlineDiagnostics = false
+        showProblems = false
+        hasLiveResult = false
+    }
+
+    private func flash(_ message: String) {
+        flashTask?.cancel()
+        checkFlash = message
+        flashTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            guard !Task.isCancelled else { return }
+            checkFlash = nil
+        }
+    }
+
+    // MARK: - AI integration
+
+    /// Put an AI-authored script in the editor as one undoable edit.
+    private func applyAIScript(_ script: String, verified: Bool) {
+        if !editorController.replaceAll(with: script, actionName: "AI Script") {
+            scriptText = script
+        }
+        if verified {
+            liveCheckTask?.cancel()
+            diagnostics = HypeTalkSyntaxChecker.check(script)
+            hasLiveResult = true
+            showsInlineDiagnostics = false
+            showProblems = false
+            flash("AI script verified — no syntax errors")
+        } else {
+            let found = HypeTalkSyntaxChecker.check(script)
+            diagnostics = found
+            hasLiveResult = true
+            showsInlineDiagnostics = !found.isEmpty
+            showProblems = !found.isEmpty
+            if let first = found.first {
+                editorController.goToLine(first.line, column: first.column, length: first.length)
+            }
+        }
+    }
+
+    /// Insert an example snippet from Script AI at the cursor (undoable).
+    private func insertSnippet(_ snippet: String) {
+        let selection = editorController.selection
+        let ns = scriptText as NSString
+        guard selection.location <= ns.length else { return }
+        let replaced = editorController.replace(
+            range: selection,
+            with: snippet,
+            actionName: "Insert Example",
+            select: NSRange(location: selection.location + (snippet as NSString).length, length: 0)
+        )
+        if !replaced {
+            scriptText = ns.replacingCharacters(in: selection, with: snippet)
+        }
+    }
+
+    /// The script currently stored in the document for this target.
+    private var storedScript: String {
+        guard let t = resolvedTarget else { return scriptText }
+        switch t {
+        case .part(let id):
+            return document.document.parts.first(where: { $0.id == id })?.script ?? ""
+        case .card(let id):
+            return document.document.cards.first(where: { $0.id == id })?.script ?? ""
+        case .background(let id):
+            return document.document.backgrounds.first(where: { $0.id == id })?.script ?? ""
+        case .scene(let partId, let sceneId):
+            return sceneScript(partId: partId, sceneId: sceneId)
+        case .node(let partId, let nodeId):
+            return nodeScript(partId: partId, nodeId: nodeId)
+        case .stack:
+            return document.document.stack.script
+        case .hype:
+            return hypeAppScript
         }
     }
 

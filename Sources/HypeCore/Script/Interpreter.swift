@@ -905,11 +905,25 @@ public struct Interpreter: Sendable {
         // a user `on <verb>` handler (turtle engine not invoked), it stays
         // false so we don't mis-read a stale value (turtle-publish-gating).
         env.turtleDidRender = false
+        // HyperCard "dynamic path": once a handler has executed `go`, later
+        // statements resolve `this card`, bare part references, and `send`
+        // targets against the card it went to — so
+        //   repeat with i = 1 to the number of cards
+        //     go card i
+        //     put field "Name" & return after names
+        //   end repeat
+        // reads each card's field instead of the starting card's every time.
+        var statementContext = context
+        if let effective = env.effectiveCurrentCardId,
+           effective != context.currentCardId,
+           document.cards.contains(where: { $0.id == effective }) {
+            statementContext.currentCardId = effective
+        }
         try await executeStatement(
             stmt,
             env: &env,
             document: &document,
-            context: context,
+            context: statementContext,
             instructionCount: &instructionCount,
             navigationTarget: &navigationTarget,
             projectNavigationTarget: &projectNavigationTarget,
@@ -1204,7 +1218,24 @@ public struct Interpreter: Sendable {
     ) async throws -> Value? {
         let dispatcher = MessageDispatcher()
         let functionCardId = env.currentCardId(fallback: context.currentCardId)
-        guard dispatcher.hasHandler(
+        // HyperTalk sends a function call to `me` — the object whose script
+        // is running — and up its message path (card, background, stack…).
+        // Starting at the card skipped functions defined alongside the
+        // caller in a button/field script, so `put myFn() into x` silently
+        // evaluated to empty. Fall back to the card for script contexts
+        // whose `me` is not on the card's message path.
+        let functionTargetId: UUID
+        if dispatcher.hasHandler(
+            message: name,
+            targetId: context.targetId,
+            document: document,
+            currentCardId: functionCardId,
+            appScript: context.appScript,
+            scriptContext: context.scriptContext,
+            handlerType: .function
+        ) {
+            functionTargetId = context.targetId
+        } else if dispatcher.hasHandler(
             message: name,
             targetId: functionCardId,
             document: document,
@@ -1212,7 +1243,9 @@ public struct Interpreter: Sendable {
             appScript: context.appScript,
             scriptContext: context.scriptContext,
             handlerType: .function
-        ) else {
+        ) {
+            functionTargetId = functionCardId
+        } else {
             return nil
         }
         guard context.nestedSendDepth < 32 else {
@@ -1224,7 +1257,7 @@ public struct Interpreter: Sendable {
         let result = await dispatcher.dispatchAsync(
             message: name,
             params: args,
-            targetId: functionCardId,
+            targetId: functionTargetId,
             document: callDocument,
             currentCardId: functionCardId,
             dialogProvider: context.dialogProvider,
@@ -1458,7 +1491,7 @@ public struct Interpreter: Sendable {
                 }
             case .objectRef(let ref):
                 // Put into a field or button by name/number (or map for coord/geocode routing).
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let partIndex = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     if document.parts[partIndex].partType == .map, prep == .into {
                         applyMapPut(value: value, partIndex: partIndex, document: &document)
@@ -1502,7 +1535,7 @@ public struct Interpreter: Sendable {
                 // for property container writes; `.after` / `.before` fall through to
                 // `it` since there is no sensible concatenation semantic for a model ref.
                 if prep == .into, case .objectRef(let ref) = targetExpr {
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     if ref.objectType == "window" {
                         applyHyperCardWindowPropertySet(
                             windowName: ident,
@@ -1668,7 +1701,7 @@ public struct Interpreter: Sendable {
                             }
                         }
                     } else if !handledAsNode && ref.objectType == "window" {
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     applyHyperCardWindowPropertySet(
                         windowName: ident,
                         property: property,
@@ -1683,7 +1716,7 @@ public struct Interpreter: Sendable {
                     //   `set the theme of card "X" to "Sunset"`
                     //   `set the marked of card "X" to true`
                     //   `set the name of card "X" to "intro"`
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     let cardIndex = cardIndex(
                         forIdentifier: ident,
                         document: document,
@@ -1716,7 +1749,7 @@ public struct Interpreter: Sendable {
                     //   `set the theme of background "menu" to "Modern Dark"`
                     //   `set the name of background "menu" to "main_menu"`
                     //   `set the script of background "menu" to "..."`
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     let bgIndex = backgroundIndex(
                         forIdentifier: ident,
                         document: document,
@@ -1804,7 +1837,7 @@ public struct Interpreter: Sendable {
                         break
                     }
                     } else if !handledAsNode {
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     if let partIndex = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                         try setPartProperty(
                             partIndex: partIndex,
@@ -2420,47 +2453,51 @@ public struct Interpreter: Sendable {
             throw ControlSignal.showAllCards
 
         case .addTo(let valueExpr, let targetExpr):
-            let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
-            if case .variable(let name) = targetExpr {
-                let existing = env.getVariable(name)
-                env.setVariable(name, formatNumber(toNumber(existing) + toNumber(value)))
-            } else if case .objectRef(let ref) = targetExpr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
-                if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
-                    let existing = document.parts[idx].textContent
-                    document.parts[idx].textContent = formatNumber(toNumber(existing) + toNumber(value))
-                }
-            }
+            try await executeArithmeticCommand(
+                .add, valueExpr: valueExpr, targetExpr: targetExpr,
+                env: &env, document: &document, context: context, instructionCount: &instructionCount,
+                navigationTarget: &navigationTarget, projectNavigationTarget: &projectNavigationTarget, handler: handler
+            )
 
         case .subtractFrom(let valueExpr, let targetExpr):
-            let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
-            if case .variable(let name) = targetExpr {
-                let existing = env.getVariable(name)
-                env.setVariable(name, formatNumber(toNumber(existing) - toNumber(value)))
-            }
+            try await executeArithmeticCommand(
+                .subtract, valueExpr: valueExpr, targetExpr: targetExpr,
+                env: &env, document: &document, context: context, instructionCount: &instructionCount,
+                navigationTarget: &navigationTarget, projectNavigationTarget: &projectNavigationTarget, handler: handler
+            )
 
         case .multiplyBy(let targetExpr, let valueExpr):
-            let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
-            if case .variable(let name) = targetExpr {
-                let existing = env.getVariable(name)
-                env.setVariable(name, formatNumber(toNumber(existing) * toNumber(value)))
-            }
+            try await executeArithmeticCommand(
+                .multiply, valueExpr: valueExpr, targetExpr: targetExpr,
+                env: &env, document: &document, context: context, instructionCount: &instructionCount,
+                navigationTarget: &navigationTarget, projectNavigationTarget: &projectNavigationTarget, handler: handler
+            )
 
         case .divideBy(let targetExpr, let valueExpr):
-            let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
-            if case .variable(let name) = targetExpr {
-                let existing = env.getVariable(name)
-                let divisor = toNumber(value)
-                // Consistent sentinel "0" for divide-by-zero across all four division paths
-                // (/, mod, div, divide command). Classic HyperCard raises an error; the
-                // non-throwing evalBinary path uses "0" and we mirror that here to avoid
-                // the SIGBUS-under-deep-recursion issue documented at evaluateChunk:5449-5464.
-                env.setVariable(name, divisor != 0 ? formatNumber(toNumber(existing) / divisor) : "0")
-            }
+            try await executeArithmeticCommand(
+                .divide, valueExpr: valueExpr, targetExpr: targetExpr,
+                env: &env, document: &document, context: context, instructionCount: &instructionCount,
+                navigationTarget: &navigationTarget, projectNavigationTarget: &projectNavigationTarget, handler: handler
+            )
 
         case .deleteObject(let expr):
-            if case .objectRef(let ref) = expr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            if case .chunk(let chunkType, let range, let source) = expr {
+                // `delete word 2 of x`, `delete the last char of field "F"`,
+                // `delete line 3 of it` — remove the chunk from its container.
+                try await performChunkPut(
+                    chunkType: chunkType,
+                    range: range,
+                    source: source,
+                    preposition: .into,
+                    value: "",
+                    env: &env,
+                    document: &document,
+                    context: context,
+                    handler: handler,
+                    deleting: true
+                )
+            } else if case .objectRef(let ref) = expr {
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     document.parts.remove(at: idx)
                     env.invalidatePartLookupCache()
@@ -2557,7 +2594,7 @@ public struct Interpreter: Sendable {
 
         case .hideObject(let expr):
             if case .objectRef(let ref) = expr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if ref.objectType == "window" {
                     setHyperCardWindowVisibility(
                         windowName: ident,
@@ -2573,7 +2610,7 @@ public struct Interpreter: Sendable {
 
         case .showObject(let expr):
             if case .objectRef(let ref) = expr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if ref.objectType == "window" {
                     setHyperCardWindowVisibility(
                         windowName: ident,
@@ -2719,6 +2756,7 @@ public struct Interpreter: Sendable {
             ) else {
                 throw ScriptError(message: "Cannot resolve send target", line: handler.line, handler: handler.name)
             }
+            let (sentName, sentParams) = Self.splitSendMessage(message)
 
             document.scriptGlobals = env.globals
             if env.deferNextSelfSend,
@@ -2726,8 +2764,8 @@ public struct Interpreter: Sendable {
                let runtime = context.runtimeProvider {
                 env.deferNextSelfSend = false
                 await runtime.enqueueMessage(
-                    message,
-                    params: [],
+                    sentName,
+                    params: sentParams,
                     targetId: targetID,
                     currentCardId: context.currentCardId,
                     mouseX: context.mouseX,
@@ -2739,8 +2777,8 @@ public struct Interpreter: Sendable {
             env.deferNextSelfSend = false
 
             let result = await MessageDispatcher().dispatchAsync(
-                message: message,
-                params: [],
+                message: sentName,
+                params: sentParams,
                 targetId: targetID,
                 document: document,
                 currentCardId: context.currentCardId,
@@ -3017,7 +3055,7 @@ public struct Interpreter: Sendable {
 
             // Resolve the target part
             if case .objectRef(let ref) = targetExpr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let partIndex = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     let part = document.parts[partIndex]
                     let prop = property.lowercased()
@@ -3148,7 +3186,7 @@ public struct Interpreter: Sendable {
             case .it:
                 sourceValue = env.it
             case .objectRef(let ref):
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     sourceValue = document.parts[idx].textContent
                 } else {
@@ -3168,7 +3206,7 @@ public struct Interpreter: Sendable {
             case .it:
                 env.it = converted
             case .objectRef(let ref):
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     document.parts[idx].textContent = converted
                 }
@@ -3199,7 +3237,7 @@ public struct Interpreter: Sendable {
         case .editScriptOf(let targetExpr):
             let objectId: UUID?
             if case .objectRef(let ref) = targetExpr {
-                let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                 if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                     objectId = document.parts[idx].id
                 } else {
@@ -3891,7 +3929,7 @@ public struct Interpreter: Sendable {
             let target: HostPrintTarget
             if let expr = expr {
                 if case .objectRef(let ref) = expr {
-                    let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+                    let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
                     let ltype = ref.objectType.lowercased()
                     if (ltype == "field" || ltype == "fld"),
                        let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
@@ -4171,7 +4209,7 @@ public struct Interpreter: Sendable {
         context: ExecutionContext
     ) async throws -> String {
         if case .objectRef(let ref) = expr {
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             let ltype = ref.objectType.lowercased()
             if ltype == "field" || ltype == "fld" || ltype == "button" || ltype == "btn" {
                 if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
@@ -4281,7 +4319,7 @@ public struct Interpreter: Sendable {
         case .it:
             env.it = newValue
         case .objectRef(let ref):
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env,
                                        document: document, currentCardId: context.currentCardId) {
                 document.parts[idx].textContent = newValue
@@ -4518,7 +4556,7 @@ public struct Interpreter: Sendable {
         let partIndex: Int?
         switch targetExpr {
         case .objectRef(let ref):
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             partIndex = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId)
         default:
             let ident = try await evaluate(targetExpr, env: &env, document: document, context: context)
@@ -4602,6 +4640,12 @@ public struct Interpreter: Sendable {
             }
             // Not a constant or system property — look up as a user variable.
             // Use the pre-computed `key` to avoid a second lowercasing in getVariable.
+            // A keyword-spelled name (`status`, `body`, `file`…) that was never
+            // assigned reads as its own text, as it did when the parser treated
+            // these words as literals.
+            if env.locals[key] == nil, !env.globalNames.contains(key), Self.keywordLiteralNames.contains(key) {
+                return name
+            }
             return env.getVariableKey(key)
 
         case .it:
@@ -4808,7 +4852,8 @@ public struct Interpreter: Sendable {
         case .isA(let expr, let typeName):
             let val = try await evaluate(expr, env: &env, document: document, context: context)
             switch typeName.lowercased() {
-            case "number", "integer", "float": return Double(val) != nil ? "true" : "false"
+            case "integer": return Self.isIntegerValue(val) ? "true" : "false"
+            case "number", "float": return Self.numericValue(val) != nil ? "true" : "false"
             case "logical", "boolean", "bool": return (val.lowercased() == "true" || val.lowercased() == "false") ? "true" : "false"
             case "point": return val.split(separator: ",").count == 2 ? "true" : "false"
             case "rect", "rectangle": return val.split(separator: ",").count == 4 ? "true" : "false"
@@ -4820,7 +4865,8 @@ public struct Interpreter: Sendable {
         case .isNotA(let expr, let typeName):
             let val = try await evaluate(expr, env: &env, document: document, context: context)
             switch typeName.lowercased() {
-            case "number", "integer", "float": return Double(val) != nil ? "false" : "true"
+            case "integer": return Self.isIntegerValue(val) ? "false" : "true"
+            case "number", "float": return Self.numericValue(val) != nil ? "false" : "true"
             case "logical", "boolean", "bool": return (val.lowercased() == "true" || val.lowercased() == "false") ? "false" : "true"
             case "point": return val.split(separator: ",").count == 2 ? "false" : "true"
             case "rect", "rectangle": return val.split(separator: ",").count == 4 ? "false" : "true"
@@ -4968,15 +5014,17 @@ public struct Interpreter: Sendable {
         case "abs":
             return formatNumber(abs(toNumber(args.first ?? "0")))
         case "round":
-            return formatNumber(toNumber(args.first ?? "0").rounded())
+            // HyperCard rounds exact halves to the nearest even integer
+            // (round(2.5) = 2, round(3.5) = 4); negatives mirror positives.
+            return formatNumber(toNumber(args.first ?? "0").rounded(.toNearestOrEven))
         case "trunc":
             return formatNumber(toNumber(args.first ?? "0").rounded(.towardZero))
         case "min":
-            guard args.count >= 2 else { return args.first ?? "0" }
-            return formatNumber(min(toNumber(args[0]), toNumber(args[1])))
+            let numbers = numericListArguments(args)
+            return numbers.isEmpty ? "0" : formatNumber(numbers.min()!)
         case "max":
-            guard args.count >= 2 else { return args.first ?? "0" }
-            return formatNumber(max(toNumber(args[0]), toNumber(args[1])))
+            let numbers = numericListArguments(args)
+            return numbers.isEmpty ? "0" : formatNumber(numbers.max()!)
 
         // Math functions
         case "sin": return formatNumber(Foundation.sin(toNumber(args.first ?? "0")))
@@ -5091,11 +5139,10 @@ public struct Interpreter: Sendable {
 
         // Sum and average
         case "sum":
-            let total = args.reduce(0.0) { $0 + toNumber($1) }
-            return formatNumber(total)
+            return formatNumber(numericListArguments(args).reduce(0, +))
         case "average":
-            let total = args.reduce(0.0) { $0 + toNumber($1) }
-            return args.isEmpty ? "0" : formatNumber(total / Double(args.count))
+            let numbers = numericListArguments(args)
+            return numbers.isEmpty ? "0" : formatNumber(numbers.reduce(0, +) / Double(numbers.count))
 
         // Financial functions
         case "annuity":
@@ -5660,7 +5707,18 @@ public struct Interpreter: Sendable {
                     return String(document.partsForBackground(bgId).filter { $0.partType == .field }.count)
                 }
                 return "0"
-            default: break
+            default:
+                // `the number of this card` / `the number of card "Intro"`:
+                // the card's 1-based position in the stack (classic idiom for
+                // remembering where you are before looping with `go card i`).
+                if let id = UUID(uuidString: targetVal) {
+                    if let index = document.sortedCards.firstIndex(where: { $0.id == id }) {
+                        return String(index + 1)
+                    }
+                    if let index = document.backgrounds.firstIndex(where: { $0.id == id }) {
+                        return String(index + 1)
+                    }
+                }
             }
         }
 
@@ -5698,7 +5756,7 @@ public struct Interpreter: Sendable {
         }
 
         if case .objectRef(let ref) = targetExpr, ref.objectType == "window" {
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             return hyperCardWindowPropertyValue(
                 windowName: ident,
                 property: property,
@@ -5715,7 +5773,7 @@ public struct Interpreter: Sendable {
         // `the effectiveTheme of card "X"` walks the cascade and
         // returns the resolved theme's name.
         if case .objectRef(let ref) = targetExpr, ref.objectType == "card" {
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             let card = cardIndex(
                 forIdentifier: ident,
                 document: document,
@@ -5765,7 +5823,7 @@ public struct Interpreter: Sendable {
         // Background-level property access via object reference.
         // `the theme of background "menu"`, `the script of background X`, etc.
         if case .objectRef(let ref) = targetExpr, ref.objectType == "background" {
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             let bg = backgroundIndex(
                 forIdentifier: ident,
                 document: document,
@@ -5798,7 +5856,7 @@ public struct Interpreter: Sendable {
 
         // Property of a specific part via object reference.
         if case .objectRef(let ref) = targetExpr {
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             if let idx = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                 return try partPropertyValue(document.parts[idx], property: property, document: document, context: context)
             }
@@ -6438,28 +6496,10 @@ public struct Interpreter: Sendable {
         // Trim whitespace after the separator for item chunks so
         // "a, b, c" yields ["a", "b", "c"] not ["a", " b", " c"].
         // Matches HyperTalk's item chunk semantics.
-        let parts: [String]
-        switch chunkType {
-        case .word:
-            parts = source.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
-        case .char, .character:
-            parts = source.map(String.init)
-        case .item:
-            // Honor the runtime itemDelimiter (default ","). Per the HyperTalk Reference,
-            // coordinate/rect/loc structures use hardcoded "," and are not affected here —
-            // only explicit item-chunk expressions go through evaluateChunk.
-            let delim = env.itemDelimiter
-            if delim == "," {
-                parts = source.split(separator: ",", omittingEmptySubsequences: false)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-            } else {
-                let delimChar = delim.first ?? ","
-                parts = source.split(separator: delimChar, omittingEmptySubsequences: false)
-                    .map { $0.trimmingCharacters(in: .whitespaces) }
-            }
-        case .line:
-            parts = splitLines(source)
-        }
+        // Honor the runtime itemDelimiter (default ","). Per the HyperTalk Reference,
+        // coordinate/rect/loc structures use hardcoded "," and are not affected here —
+        // only explicit item-chunk expressions go through evaluateChunk.
+        let parts = Self.readChunkParts(source, as: chunkType, itemDelimiter: env.itemDelimiter)
 
         func indexValueFull(_ expr: Expression) async -> Int {
             // Re-evaluate — only reached from the full-split path.
@@ -6476,17 +6516,29 @@ public struct Interpreter: Sendable {
             } else if idx == 0 {
                 // "middle"
                 return parts.isEmpty ? "" : parts[parts.count / 2]
-            } else if idx == -2 {
+            } else if idx == ChunkWriter.anySentinel {
                 // "any"
                 return parts.isEmpty ? "" : parts[Int.random(in: 0..<parts.count)]
+            } else if idx < 0 {
+                // From the end: -2 is the second-to-last element.
+                let position = ChunkWriter.fromEnd(idx, count: parts.count)
+                return position >= 1 ? parts[position - 1] : ""
             } else if idx >= 1 && idx <= parts.count {
                 return parts[idx - 1]
             }
             return ""
 
         case .range(let fromExpr, let toExpr):
-            let from = max(1, await indexValueFull(fromExpr))
-            let to = min(parts.count, await indexValueFull(toExpr))
+            func endpoint(_ raw: Int) -> Int {
+                switch raw {
+                case 0: return parts.isEmpty ? 0 : (parts.count / 2) + 1
+                case ChunkWriter.anySentinel: return parts.isEmpty ? 0 : Int.random(in: 1...parts.count)
+                case ..<0: return ChunkWriter.fromEnd(raw, count: parts.count)
+                default: return raw
+                }
+            }
+            let from = max(1, endpoint(await indexValueFull(fromExpr)))
+            let to = min(parts.count, endpoint(await indexValueFull(toExpr)))
             guard from <= to, from >= 1 else { return "" }
             let separator: String
             switch chunkType {
@@ -6513,6 +6565,117 @@ public struct Interpreter: Sendable {
     /// - Note: `env.it` is touched **only** when the target expression is `.it`.
     ///   All other container writes go through `env.setVariable` or
     ///   `document.parts[idx].textContent`.
+    /// `add` / `subtract` / `multiply` / `divide` against any container:
+    /// a variable (fast path), `it`, a field or button, or a chunk of any of
+    /// those (`add 10 to item 2 of totals`). The new value is written back
+    /// through the regular `put … into` path, so every container `put`
+    /// supports works here too.
+    private func executeArithmeticCommand(
+        _ op: BinaryOp,
+        valueExpr: Expression,
+        targetExpr: Expression,
+        env: inout Environment,
+        document: inout HypeDocument,
+        context: ExecutionContext,
+        instructionCount: inout Int,
+        navigationTarget: inout UUID?,
+        projectNavigationTarget: inout ProjectNavigationTarget?,
+        handler: Handler
+    ) async throws {
+        let operand = toNumber(try await evaluate(valueExpr, env: &env, document: document, context: context))
+        func combine(_ existing: Value) -> Value {
+            let current = toNumber(existing)
+            switch op {
+            case .add: return formatNumber(current + operand)
+            case .subtract: return formatNumber(current - operand)
+            case .multiply: return formatNumber(current * operand)
+            default:
+                // Consistent sentinel "0" for divide-by-zero across all four
+                // division paths (/, mod, div, divide command); see evalBinary.
+                return operand != 0 ? formatNumber(current / operand) : "0"
+            }
+        }
+        if case .variable(let name) = targetExpr {
+            env.setVariable(name, combine(env.getVariable(name)))
+            return
+        }
+        let existing = try await evaluate(targetExpr, env: &env, document: document, context: context)
+        try await executeStatement(
+            .put(source: .literal(combine(existing)), preposition: .into, target: targetExpr),
+            env: &env,
+            document: &document,
+            context: context,
+            instructionCount: &instructionCount,
+            navigationTarget: &navigationTarget,
+            projectNavigationTarget: &projectNavigationTarget,
+            handler: handler
+        )
+    }
+
+    /// Keyword-spelled words the parser accepts as variable names (see
+    /// `Parser.parsePrimary`); unassigned, they evaluate to their own text.
+    static let keywordLiteralNames: Set<String> = [
+        "from", "by", "times", "choose", "close", "open", "on", "save", "quit", "mark",
+        "unmark", "push", "pop", "click", "drag", "run", "print", "help", "debug", "reset",
+        "go", "export", "import", "copy", "disable", "enable", "edit", "dial", "reply",
+        "start", "stop", "using", "template", "paint", "report", "file", "printing",
+        "convert", "type", "emitter", "action", "joint", "constrain", "listen", "http",
+        "tcp", "method", "headers", "body", "username", "password", "host", "port",
+        "status", "tls", "connect", "send", "camera", "transition", "tile", "tilemap",
+        "animation", "effect", "visual",
+    ]
+
+    /// A value's number, tolerating surrounding whitespace (`" 7"`).
+    static func numericValue(_ value: Value) -> Double? {
+        Double(value.trimmingCharacters(in: .whitespaces))
+    }
+
+    /// `is an integer`: numeric with no fractional part.
+    static func isIntegerValue(_ value: Value) -> Bool {
+        guard let number = numericValue(value), number.isFinite else { return false }
+        return number == number.rounded(.towardZero)
+    }
+
+    /// Arguments for list math functions (`min`, `max`, `sum`, `average`).
+    /// Each argument may itself be a comma-separated list, so
+    /// `max(3, 9, 2)`, `max("3,9,2")`, and `max(myList)` are equivalent.
+    private func numericListArguments(_ args: [Value]) -> [Double] {
+        args.flatMap { arg -> [Double] in
+            arg.split(separator: ",", omittingEmptySubsequences: true)
+                .map { toNumber(String($0).trimmingCharacters(in: .whitespaces)) }
+        }
+    }
+
+    /// Split a `send` message string into its message name and parameters:
+    /// `send "store 1,2" to me` sends `store` with params "1" and "2".
+    /// Parameters are comma-separated (commas inside quotes are kept) and
+    /// surrounding quotes are removed, like a message typed into the
+    /// Message Box.
+    static func splitSendMessage(_ message: String) -> (name: String, params: [Value]) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let space = trimmed.firstIndex(where: { $0 == " " || $0 == "\t" }) else {
+            return (trimmed, [])
+        }
+        let name = String(trimmed[..<space])
+        let rest = trimmed[trimmed.index(after: space)...].trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return (name, []) }
+        var params: [Value] = []
+        var current = ""
+        var inQuotes = false
+        for ch in rest {
+            if ch == "\"" {
+                inQuotes.toggle()
+            } else if ch == ",", !inQuotes {
+                params.append(current.trimmingCharacters(in: .whitespaces))
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        params.append(current.trimmingCharacters(in: .whitespaces))
+        return (name, params)
+    }
+
     private func performChunkPut(
         chunkType: ChunkType,
         range: ChunkRange,
@@ -6522,7 +6685,8 @@ public struct Interpreter: Sendable {
         env: inout Environment,
         document: inout HypeDocument,
         context: ExecutionContext,
-        handler: Handler
+        handler: Handler,
+        deleting: Bool = false
     ) async throws {
         // Step 1: Resolve the chunk-range expressions to concrete Int sentinels,
         // mirroring the indexValue helper inside evaluateChunk.
@@ -6546,6 +6710,22 @@ public struct Interpreter: Sendable {
             resolvedIndices = .range(from, to)
         }
 
+        // `put` applies the preposition; `delete` removes the addressed chunk.
+        let delimiter = env.itemDelimiter
+        func rewrite(_ container: String) -> String {
+            if deleting {
+                return ChunkWriter.delete(chunkType: chunkType, indices: resolvedIndices, container: container, itemDelimiter: delimiter)
+            }
+            return ChunkWriter.apply(
+                chunkType: chunkType,
+                indices: resolvedIndices,
+                preposition: preposition,
+                container: container,
+                value: value,
+                itemDelimiter: delimiter
+            )
+        }
+
         // Step 2: Dispatch based on the source container kind.
         switch source {
 
@@ -6560,14 +6740,7 @@ public struct Interpreter: Sendable {
             //   3. Recurse: write the result back as the new value of (word 3 of v), using .into.
             let innerSourceValue = (try? await evaluate(innerSource, env: &env, document: document, context: context)) ?? ""
             let innerOld = await evaluateChunk(innerType, range: innerRange, source: innerSourceValue, env: &env, document: document, context: context)
-            let innerNew = ChunkWriter.apply(
-                chunkType: chunkType,
-                indices: resolvedIndices,
-                preposition: preposition,
-                container: innerOld,
-                value: value,
-                itemDelimiter: env.itemDelimiter
-            )
+            let innerNew = rewrite(innerOld)
             // Recurse: write innerNew into the inner container, always using .into.
             try await performChunkPut(
                 chunkType: innerType,
@@ -6583,40 +6756,19 @@ public struct Interpreter: Sendable {
 
         case .variable(let name):
             let old = env.getVariable(name)
-            let new = ChunkWriter.apply(
-                chunkType: chunkType,
-                indices: resolvedIndices,
-                preposition: preposition,
-                container: old,
-                value: value,
-                itemDelimiter: env.itemDelimiter
-            )
+            let new = rewrite(old)
             env.setVariable(name, new)
 
         case .it:
             // The only allowed env.it write in this function.
-            let new = ChunkWriter.apply(
-                chunkType: chunkType,
-                indices: resolvedIndices,
-                preposition: preposition,
-                container: env.it,
-                value: value,
-                itemDelimiter: env.itemDelimiter
-            )
+            let new = rewrite(env.it)
             env.it = new
 
         case .objectRef(let ref):
-            let ident = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
             if let partIndex = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
                 let old = document.parts[partIndex].textContent
-                let new = ChunkWriter.apply(
-                    chunkType: chunkType,
-                    indices: resolvedIndices,
-                    preposition: preposition,
-                    container: old,
-                    value: value,
-                    itemDelimiter: env.itemDelimiter
-                )
+                let new = rewrite(old)
                 document.parts[partIndex].textContent = new
             } else {
                 throw ScriptError(
@@ -6635,14 +6787,7 @@ public struct Interpreter: Sendable {
                 context: context
             ) {
                 let old = document.parts[partIndex].textContent
-                let new = ChunkWriter.apply(
-                    chunkType: chunkType,
-                    indices: resolvedIndices,
-                    preposition: preposition,
-                    container: old,
-                    value: value,
-                    itemDelimiter: env.itemDelimiter
-                )
+                let new = rewrite(old)
                 document.parts[partIndex].textContent = new
             } else {
                 throw ScriptError(
@@ -6678,16 +6823,40 @@ public struct Interpreter: Sendable {
     }
 
     private func countChunks(_ chunkType: ChunkType, in source: Value, itemDelimiter: String = ",") -> Int {
+        if chunkType == .char || chunkType == .character { return source.count }
+        return Self.readChunkParts(source, as: chunkType, itemDelimiter: itemDelimiter).count
+    }
+
+    /// Chunk elements as HyperCard reads and counts them:
+    /// - words are runs of non-whitespace (space, tab, return, linefeed);
+    /// - items keep empty middle elements (`"a,,b"` has 3) but a trailing
+    ///   delimiter does not start a new item (`"a,b,"` has 2), and items are
+    ///   whitespace-trimmed;
+    /// - lines treat CR, LF, and CRLF alike, and a trailing return does not
+    ///   start a new line;
+    /// - an empty container has no chunks at all.
+    static func readChunkParts(_ source: Value, as chunkType: ChunkType, itemDelimiter: String = ",") -> [String] {
+        guard !source.isEmpty else { return [] }
         switch chunkType {
-        case .word:
-            return source.split(separator: " ", omittingEmptySubsequences: true).count
         case .char, .character:
-            return source.count
+            return source.map(String.init)
+        case .word:
+            return source.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" || $0 == "\r\n" })
+                .map(String.init)
         case .item:
             let delimChar = itemDelimiter.first ?? ","
-            return source.split(separator: delimChar, omittingEmptySubsequences: false).count
+            var parts = source.split(separator: delimChar, omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            if parts.count > 1, source.last == delimChar { parts.removeLast() }
+            return parts
         case .line:
-            return splitLines(source).count
+            var parts = source
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map(String.init)
+            if parts.count > 1, parts.last == "" { parts.removeLast() }
+            return parts
         }
     }
 
@@ -6950,7 +7119,62 @@ public struct Interpreter: Sendable {
         }
     }
 
+    /// Part type addressed by a HypeTalk object word (`button`, `fld`,
+    /// `chart`…), or nil for words that don't name one part type.
+    static func partType(forObjectType normalizedType: String) -> PartType? {
+        switch normalizedType {
+        case "field", "fld": return .field
+        case "button", "btn": return .button
+        case "webpage": return .webpage
+        case "shape": return .shape
+        case "image": return .image
+        case "video": return .video
+        case "chart": return .chart
+        case "spritearea": return .spriteArea
+        case "calendar": return .calendar
+        case "pdf": return .pdf
+        case "map": return .map
+        case "colorwell", "color_well": return .colorWell
+        case "stepper": return .stepper
+        case "slider": return .slider
+        case "toggle": return .toggle
+        case "segmented": return .segmented
+        case "recorder", "audiorecorder": return .audioRecorder
+        case "musicplayer", "music": return .musicPlayer
+        case "pianokeyboard", "keyboard": return .pianoKeyboard
+        case "stepsequencer", "sequencer": return .stepSequencer
+        case "musicmixer", "mixer": return .musicMixer
+        case "applemusicbrowser", "musicbrowser": return .appleMusicBrowser
+        case "musicqueue": return .musicQueue
+        case "scene3d", "model3d": return .scene3D
+        case "progressview", "progress": return .progressView
+        case "gauge": return .gauge
+        case "link": return .link
+        case "menu": return .menu
+        case "searchfield", "search": return .searchField
+        case "divider": return .divider
+        default: return nil
+        }
+    }
+
     private func resolveObjectRef(_ objectType: String, identifier: Value, document: HypeDocument, context: ExecutionContext) -> Value {
+        // Parts resolve on the current card and its background first, like
+        // HyperCard: in a stack where every card has a button "Run",
+        // `send "mouseUp" to button "Run"` must reach THIS card's button.
+        // The stack-wide name search below remains the fallback.
+        if let type = Self.partType(forObjectType: objectType.lowercased()) {
+            let card = document.cards.first(where: { $0.id == context.currentCardId })
+            let scoped = document.partsForCard(context.currentCardId)
+                + (card.map { document.partsForBackground($0.backgroundId) } ?? [])
+            let typed = scoped.filter { $0.partType == type }
+            let lowered = identifier.lowercased()
+            if let part = typed.first(where: { $0.name.lowercased() == lowered }) {
+                return part.id.uuidString
+            }
+            if let number = Int(identifier), number >= 1, number <= typed.count {
+                return typed[number - 1].id.uuidString
+            }
+        }
         switch objectType {
         case "card":
             if isCurrentCardIdentifier(identifier) {
@@ -7463,6 +7687,16 @@ public struct Interpreter: Sendable {
         currentCardId: UUID
     ) -> Int? {
         let normalizedType = objectType.lowercased()
+        // Cards, backgrounds, and stacks are not parts. Without this guard
+        // the untyped fallback below matched `card 2` to the current card's
+        // SECOND PART, so `go card 2` / `the name of card 2` silently
+        // targeted a field or button whenever the card had ≥ 2 parts.
+        switch normalizedType {
+        case "card", "cd", "cards", "background", "bg", "bkgnd", "backgrounds", "stack":
+            return nil
+        default:
+            break
+        }
         let normalizedIdentifier = identifier.lowercased()
         let cacheKey = PartLookupKey(
             objectType: normalizedType,
@@ -7473,40 +7707,7 @@ public struct Interpreter: Sendable {
             return cached
         }
 
-        let targetType: PartType?
-        switch normalizedType {
-        case "field", "fld": targetType = .field
-        case "button", "btn": targetType = .button
-        case "webpage": targetType = .webpage
-        case "shape": targetType = .shape
-        case "image": targetType = .image
-        case "video": targetType = .video
-        case "chart": targetType = .chart
-        case "spritearea": targetType = .spriteArea
-        case "calendar": targetType = .calendar
-        case "pdf": targetType = .pdf
-        case "map": targetType = .map
-        case "colorwell", "color_well": targetType = .colorWell
-        case "stepper": targetType = .stepper
-        case "slider": targetType = .slider
-        case "toggle": targetType = .toggle
-        case "segmented": targetType = .segmented
-        case "recorder", "audiorecorder": targetType = .audioRecorder
-        case "musicplayer", "music": targetType = .musicPlayer
-        case "pianokeyboard", "keyboard": targetType = .pianoKeyboard
-        case "stepsequencer", "sequencer": targetType = .stepSequencer
-        case "musicmixer", "mixer": targetType = .musicMixer
-        case "applemusicbrowser", "musicbrowser": targetType = .appleMusicBrowser
-        case "musicqueue": targetType = .musicQueue
-        case "scene3d", "model3d": targetType = .scene3D
-        case "progressview", "progress": targetType = .progressView
-        case "gauge": targetType = .gauge
-        case "link": targetType = .link
-        case "menu": targetType = .menu
-        case "searchfield", "search": targetType = .searchField
-        case "divider": targetType = .divider
-        default: targetType = nil
-        }
+        let targetType = Self.partType(forObjectType: normalizedType)
 
         // Get parts on the current card + its background
         let cardParts = document.partsForCard(currentCardId)

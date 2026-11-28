@@ -37,6 +37,12 @@ struct HypeCLI: AsyncParsableCommand {
     )
     var benchmarkFrameDelayNanos: UInt64 = 0
 
+    @Flag(help: "Run the HyperTalk conformance corpus and print PASS/FAIL per case (exit code 1 on any failure)")
+    var conformance = false
+
+    @Option(help: "Write the interactive HyperTalk Conformance Deck stack (.hype) to this path")
+    var writeConformanceDeck: String?
+
     @Flag(help: "Run an OpenAI-compatible inference smoke test instead of a HypeTalk script")
     var inferenceSmoke = false
 
@@ -110,6 +116,28 @@ struct HypeCLI: AsyncParsableCommand {
     var exportScripts: String?
 
     mutating func run() async throws {
+        if conformance {
+            let outcomes = await HyperTalkConformanceRunner.runAll()
+            for outcome in outcomes {
+                let status = outcome.passed ? "PASS" : "FAIL"
+                print("\(status)  \(outcome.testCase.id)  — \(outcome.testCase.title)")
+                if !outcome.passed {
+                    print("      expected: \(outcome.testCase.expected.debugDescription)")
+                    print("      actual:   \((outcome.actual ?? "nil").debugDescription)")
+                    if let error = outcome.error { print("      error:    \(error)") }
+                }
+            }
+            let passed = outcomes.filter(\.passed).count
+            print("\n\(passed) of \(outcomes.count) conformance cases passed")
+            if passed != outcomes.count { throw ExitCode(1) }
+            return
+        }
+        if let writeConformanceDeck {
+            let url = URL(fileURLWithPath: writeConformanceDeck)
+            try HypeSQLiteStackStore().save(HyperTalkConformanceRunner.makeDeck(), toPackageAt: url)
+            print("Wrote \(url.path) (\(HyperTalkConformanceCorpus.cases.count) test cards)")
+            return
+        }
         if output != nil && importHyperCard == nil {
             throw ValidationError("--output requires --import-hypercard")
         }

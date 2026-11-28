@@ -250,7 +250,8 @@ public enum HypeAIConfiguration {
                 configuration: .ollama(
                     host: normalized(defaults.string(forKey: "ollamaHost")) ?? "localhost",
                     port: normalized(defaults.string(forKey: "ollamaPort")) ?? "11434",
-                    model: normalized(defaults.string(forKey: "ollamaModel")) ?? "llama3.2"
+                    model: normalized(defaults.string(forKey: "ollamaModel")) ?? "llama3.2",
+                    contextWindowTokens: OllamaContextWindow.configuredTokens(defaults: defaults)
                 )
             )
         case .llamaSwap:

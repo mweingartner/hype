@@ -250,20 +250,29 @@ struct ChunkWriterTests {
         #expect(inside == "a,b,,,,,,,,X")
     }
 
-    // MARK: - T11: Negative non-sentinel no-op
+    // MARK: - T11: Negative positions count from the end
 
-    @Test func negativeLiteralIndexIsNoOp() {
-        // Negative values that are NOT -1 (last) or -2 (any) or 0 (middle) should no-op.
-        // (Parser sends exact sentinel values; -3, -5, etc. cannot come from the parser
-        //  but ChunkWriter must guard against them.)
-        let result = ChunkWriter.apply(
+    @Test func negativeLiteralIndexCountsFromEnd() {
+        // Negative positions count from the end (LiveCode-style): -1 is the
+        // last element, -3 of three items is the first. `any` uses its own
+        // sentinel (ChunkWriter.anySentinel), so -2 is "second to last".
+        let fromEnd = ChunkWriter.apply(
             chunkType: .item,
             indices: .single(-3),
             preposition: .into,
             container: "a,b,c",
             value: "X"
         )
-        #expect(result == "a,b,c")
+        #expect(fromEnd == "X,b,c")
+        let secondToLast = ChunkWriter.apply(
+            chunkType: .item, indices: .single(-2), preposition: .into, container: "a,b,c", value: "X"
+        )
+        #expect(secondToLast == "a,X,c")
+        // Reaching past the start is still a no-op.
+        let pastStart = ChunkWriter.apply(
+            chunkType: .item, indices: .single(-4), preposition: .into, container: "a,b,c", value: "X"
+        )
+        #expect(pastStart == "a,b,c")
     }
 
     // MARK: - Line range replacement

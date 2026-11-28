@@ -44,6 +44,19 @@ public enum AIPromptBudget {
     public static let promptBudgetCharacters: Int =
         Int(Double(promptBudgetTokens) * charactersPerToken)  // = 448_000
 
+    /// Character budget for the AI provider currently selected in
+    /// Preferences. Ollama models are loaded with a configurable window
+    /// (1M tokens by default, see `OllamaContextWindow`), so its budget is
+    /// 90% of that window; every other provider keeps the 128k floor.
+    public static func activeBudgetCharacters(defaults: UserDefaults = .standard) -> Int {
+        guard HypeAIConfiguration.selectedProvider(defaults: defaults) == .ollama else {
+            return promptBudgetCharacters
+        }
+        let window = OllamaContextWindow.configuredTokens(defaults: defaults)
+        let tokens = OllamaContextWindow.promptBudgetTokens(forWindow: window)
+        return max(promptBudgetCharacters, Int(Double(tokens) * charactersPerToken))
+    }
+
     // MARK: - Estimation
 
     /// Estimate the on-the-wire character weight of a single

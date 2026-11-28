@@ -33,6 +33,14 @@ struct HypeTalkTextView: NSViewRepresentable {
     /// color and font decision. Defaults to the System theme so this
     /// view still works in previews/tests outside the document tree.
     var scriptTheme: HypeScriptTheme = BuiltInThemes.system.scriptTheme
+    /// Syntax diagnostics for the current text. Their lines are always
+    /// marked in the line-number gutter; when `showsInlineDiagnostics` is
+    /// true they are also painted with a red line background and a squiggle
+    /// under the offending token.
+    var diagnostics: [HypeTalkDiagnostic] = []
+    var showsInlineDiagnostics: Bool = false
+    /// Imperative bridge (undoable edits, go-to-line, find, caret status).
+    var controller: ScriptEditorController? = nil
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -41,7 +49,9 @@ struct HypeTalkTextView: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.appearance = NSAppearance(named: .aqua)
 
-        let textView = NSTextView()
+        // Explicit TextKit 1: the gutter, line backgrounds, and squiggles
+        // all use NSLayoutManager geometry.
+        let textView = HypeTalkCodeTextView(usingTextLayoutManager: false)
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -84,6 +94,18 @@ struct HypeTalkTextView: NSViewRepresentable {
 
         context.coordinator.textView = textView
         textView.string = text
+        textView.refreshLineStarts()
+
+        // Line-number gutter.
+        let ruler = HypeTalkLineNumberRulerView(textView: textView, scrollView: scrollView)
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+        context.coordinator.ruler = ruler
+        context.coordinator.applyGutterTheme(scriptTheme, textView: textView)
+        context.coordinator.observeScrolling(of: scrollView)
+
+        controller?.attach(textView)
 
         // Make first responder after window is ready
         DispatchQueue.main.async {
@@ -94,11 +116,13 @@ struct HypeTalkTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = scrollView.documentView as? NSTextView else { return }
+        guard let textView = scrollView.documentView as? HypeTalkCodeTextView else { return }
         guard !context.coordinator.isUpdating else { return }
         if textView.string != text {
             context.coordinator.isUpdating = true
             textView.string = text
+            textView.refreshLineStarts()
+            context.coordinator.ruler?.textDidChange()
             // Restore selection if valid
             let maxLoc = (text as NSString).length
             if selectedRange.location <= maxLoc {
@@ -127,9 +151,15 @@ struct HypeTalkTextView: NSViewRepresentable {
         // Re-tokenize and re-color. NSTextStorage edits are batched
         // inside beginEditing/endEditing so the layout manager only
         // re-lays out once per pass.
-        context.coordinator.applySyntaxHighlight(
-            in: textView, scriptTheme: scriptTheme
-        )
+        // Skip the full re-tokenize when neither the text nor the theme
+        // changed — caret moves re-render the editor (status bar), and
+        // keystrokes already re-highlight in textDidChange.
+        if context.coordinator.highlightedText != textView.string
+            || context.coordinator.highlightedTheme != scriptTheme {
+            context.coordinator.applySyntaxHighlight(
+                in: textView, scriptTheme: scriptTheme
+            )
+        }
 
         // Apply (or clear) the runtime-error line highlight. We do
         // this every update tick rather than only when the line
@@ -140,8 +170,24 @@ struct HypeTalkTextView: NSViewRepresentable {
         let requested = errorHighlightLine?.wrappedValue
         let current = context.coordinator.currentErrorLine
         if requested != current || requested != nil {
-            context.coordinator.applyErrorHighlight(line: requested, in: textView)
+            // Repaint every pass (restoring text can wipe temporary
+            // attributes) but only move the caret / scroll when the
+            // requested line actually changes — otherwise every SwiftUI
+            // update (e.g. the caret-position status bar) would yank the
+            // caret back to the error line.
+            context.coordinator.applyErrorHighlight(line: requested, in: textView, reveal: requested != current)
         }
+
+        if let controller, controller.textView !== textView {
+            controller.attach(textView)
+        }
+        context.coordinator.applyGutterTheme(scriptTheme, textView: textView)
+        context.coordinator.applyDiagnostics(
+            diagnostics,
+            inline: showsInlineDiagnostics,
+            runtimeLine: requested,
+            in: textView
+        )
     }
 
     func makeCoordinator() -> Coordinator {
@@ -151,8 +197,17 @@ struct HypeTalkTextView: NSViewRepresentable {
     @MainActor
     class Coordinator: NSObject, NSTextViewDelegate {
         var parent: HypeTalkTextView
-        var textView: NSTextView?
+        var textView: HypeTalkCodeTextView?
+        var ruler: HypeTalkLineNumberRulerView?
         var isUpdating = false
+        private var appliedDiagnostics: [HypeTalkDiagnostic] = []
+        private var appliedInline = false
+        private var appliedRuntimeLine: Int?
+        private var appliedTextLength = -1
+        /// Text and theme the last syntax-highlight pass ran against.
+        var highlightedText: String?
+        var highlightedTheme: HypeScriptTheme?
+        nonisolated(unsafe) private var scrollObserver: NSObjectProtocol?
         /// Last error line we painted, so we can diff against the
         /// incoming binding and avoid redundant layout-manager work
         /// on every text change. `nil` means no highlight is active.
@@ -160,6 +215,99 @@ struct HypeTalkTextView: NSViewRepresentable {
 
         init(parent: HypeTalkTextView) {
             self.parent = parent
+        }
+
+        deinit {
+            if let scrollObserver {
+                NotificationCenter.default.removeObserver(scrollObserver)
+            }
+        }
+
+        /// Keep the gutter in step with scrolling.
+        func observeScrolling(of scrollView: NSScrollView) {
+            let clip = scrollView.contentView
+            clip.postsBoundsChangedNotifications = true
+            scrollObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: clip,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.ruler?.needsDisplay = true
+                }
+            }
+        }
+
+        /// Derive gutter and current-line colors from the script theme so
+        /// the chrome follows theme swaps.
+        func applyGutterTheme(_ theme: HypeScriptTheme, textView: HypeTalkCodeTextView) {
+            let background = theme.background.nsColor.usingColorSpace(.sRGB) ?? theme.background.nsColor
+            let foreground = theme.foreground.nsColor.usingColorSpace(.sRGB) ?? theme.foreground.nsColor
+            let gutter = background.blended(withFraction: 0.05, of: foreground) ?? background
+            textView.currentLineColor = foreground.withAlphaComponent(0.06)
+            textView.errorLineColor = theme.error.nsColor.withAlphaComponent(0.18)
+            guard let ruler else { return }
+            if ruler.backgroundColor != gutter { ruler.backgroundColor = gutter }
+            let number = foreground.withAlphaComponent(0.45)
+            if ruler.numberColor != number { ruler.numberColor = number }
+            if ruler.currentNumberColor != foreground { ruler.currentNumberColor = foreground }
+            ruler.errorColor = theme.error.nsColor
+            ruler.separatorColor = foreground.withAlphaComponent(0.12)
+            let size = max(9, CGFloat(theme.fontSize) - 2)
+            if ruler.numberFont.pointSize != size {
+                ruler.numberFont = .monospacedDigitSystemFont(ofSize: size, weight: .regular)
+            }
+        }
+
+        /// Gutter markers, error-line backgrounds, and squiggles for the
+        /// current diagnostics. Re-applied whenever diagnostics, the inline
+        /// flag, or the text length change (temporary attributes don't
+        /// follow edits reliably).
+        func applyDiagnostics(
+            _ diagnostics: [HypeTalkDiagnostic],
+            inline: Bool,
+            runtimeLine: Int?,
+            in textView: HypeTalkCodeTextView
+        ) {
+            let length = (textView.string as NSString).length
+            guard diagnostics != appliedDiagnostics
+                    || inline != appliedInline
+                    || runtimeLine != appliedRuntimeLine
+                    || length != appliedTextLength else { return }
+            appliedDiagnostics = diagnostics
+            appliedInline = inline
+            appliedRuntimeLine = runtimeLine
+            appliedTextLength = length
+
+            var lines = Set(diagnostics.map(\.line))
+            if let runtimeLine, runtimeLine > 0 { lines.insert(runtimeLine) }
+            ruler?.errorLines = lines
+            textView.errorLines = inline ? Set(diagnostics.map(\.line)) : []
+
+            guard let layoutManager = textView.layoutManager else { return }
+            let fullRange = NSRange(location: 0, length: length)
+            layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: fullRange)
+            layoutManager.removeTemporaryAttribute(.underlineColor, forCharacterRange: fullRange)
+            guard inline else { return }
+
+            let ns = textView.string as NSString
+            let starts = textView.lineStarts
+            let underline = NSUnderlineStyle.thick.rawValue | NSUnderlineStyle.patternDot.rawValue
+            for diagnostic in diagnostics {
+                guard let lineRange = ScriptEditorText.contentRange(ofLine: diagnostic.line, in: ns, lineStarts: starts) else { continue }
+                var range: NSRange?
+                if let column = diagnostic.column, let tokenLength = diagnostic.length,
+                   tokenLength > 0, column + tokenLength <= lineRange.length {
+                    range = NSRange(location: lineRange.location + column, length: tokenLength)
+                } else {
+                    range = ScriptEditorText.trimmedContentRange(ofLine: diagnostic.line, in: ns, lineStarts: starts)
+                }
+                guard let range, range.length > 0 else { continue }
+                layoutManager.addTemporaryAttributes(
+                    [.underlineStyle: underline, .underlineColor: NSColor.systemRed],
+                    forCharacterRange: range
+                )
+            }
         }
 
         /// Paint (or clear) a red error-line background on the
@@ -174,7 +322,7 @@ struct HypeTalkTextView: NSViewRepresentable {
         /// Token line numbering the rest of the HypeTalk stack
         /// uses. Passing `nil` (or a line <= 0) clears any existing
         /// highlight.
-        func applyErrorHighlight(line: Int?, in textView: NSTextView) {
+        func applyErrorHighlight(line: Int?, in textView: NSTextView, reveal: Bool = true) {
             guard let layoutManager = textView.layoutManager else { return }
             // Clear any prior highlight first.
             let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
@@ -200,8 +348,10 @@ struct HypeTalkTextView: NSViewRepresentable {
                 forCharacterRange: range
             )
             // Scroll and select so the user's eye lands on the line.
-            textView.scrollRangeToVisible(range)
-            textView.setSelectedRange(NSRange(location: range.location, length: 0))
+            if reveal {
+                textView.scrollRangeToVisible(range)
+                textView.setSelectedRange(NSRange(location: range.location, length: 0))
+            }
             currentErrorLine = line
         }
 
@@ -247,6 +397,9 @@ struct HypeTalkTextView: NSViewRepresentable {
             guard !isUpdating, let tv = textView else { return }
             isUpdating = true
             parent.text = tv.string
+            tv.refreshLineStarts()
+            ruler?.textDidChange()
+            parent.controller?.refreshCaret()
             // Re-tokenize on every keystroke so colors track the
             // user's edits live. The pass is fast (the highlighter
             // is a single linear scan) and NSTextStorage batching
@@ -279,6 +432,8 @@ struct HypeTalkTextView: NSViewRepresentable {
             guard fullRange.length > 0 else { return }
 
             let tokens = highlighter.highlight(source)
+            highlightedText = source
+            highlightedTheme = scriptTheme
 
             storage.beginEditing()
             // Reset to the theme's foreground first so any previously
@@ -347,7 +502,14 @@ struct HypeTalkTextView: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard !isUpdating, let tv = textView else { return }
+            guard let tv = textView else { return }
+            // Caret line drives the gutter emphasis and the current-line
+            // band; repaint both even during programmatic updates.
+            let line = ScriptEditorText.lineIndex(containing: tv.selectedRange().location, lineStarts: tv.lineStarts) + 1
+            ruler?.currentLine = line
+            tv.needsDisplay = true
+            parent.controller?.refreshCaret()
+            guard !isUpdating else { return }
             parent.selectedRange = tv.selectedRange()
         }
 

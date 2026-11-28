@@ -9,6 +9,9 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         public var chatCompletionsPath: String
         public var modelListPath: String?
         public var keepAlive: String?
+        /// Ollama only: the context window (`num_ctx`) to load the model
+        /// with. `nil` leaves Ollama's own default in place.
+        public var contextWindowTokens: Int?
         public var requestTimeout: TimeInterval
         public var resourceTimeout: TimeInterval
 
@@ -20,6 +23,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             chatCompletionsPath: String = "v1/chat/completions",
             modelListPath: String? = nil,
             keepAlive: String? = nil,
+            contextWindowTokens: Int? = nil,
             requestTimeout: TimeInterval = 120,
             resourceTimeout: TimeInterval = 180
         ) {
@@ -30,6 +34,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             self.chatCompletionsPath = chatCompletionsPath
             self.modelListPath = modelListPath
             self.keepAlive = keepAlive
+            self.contextWindowTokens = contextWindowTokens
             self.requestTimeout = requestTimeout
             self.resourceTimeout = resourceTimeout
         }
@@ -39,14 +44,21 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             model: HypeAIConfiguration.defaultOpenAIModel
         )
 
-        public static func ollama(host: String, port: String, model: String) -> Configuration {
+        public static func ollama(host: String, port: String, model: String, contextWindowTokens: Int? = nil) -> Configuration {
             let baseURL = URL(string: "http://\(host):\(port)")!
             return Configuration(
                 baseURL: baseURL,
                 apiKey: nil,
                 model: model,
                 providerName: "ollama",
-                keepAlive: "30m"
+                keepAlive: "30m",
+                contextWindowTokens: contextWindowTokens,
+                // Local models answer non-streaming requests in one blob
+                // after prompt evaluation; with long-context prompts that
+                // can take minutes, so allow far more idle time than a
+                // cloud API needs.
+                requestTimeout: 900,
+                resourceTimeout: 1800
             )
         }
 
@@ -184,6 +196,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         ].compactMap { $0 }
 
         let requestModel = overrideModel ?? configuration.model
+        await ensureOllamaContextWindow(model: requestModel)
         let url = Self.endpoint(configuration.chatCompletionsPath, baseURL: configuration.baseURL)
 
         var request = URLRequest(url: url)
@@ -215,6 +228,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         tools: [OllamaTool],
         format: OllamaResponseFormat?
     ) async throws -> OllamaChatResponse {
+        await ensureOllamaContextWindow(model: configuration.model)
         let url = Self.endpoint(configuration.chatCompletionsPath, baseURL: configuration.baseURL)
 
         var request = URLRequest(url: url)
@@ -246,6 +260,14 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         return AsyncStream { continuation in
             Task {
                 do {
+                    if let tokens = config.contextWindowTokens {
+                        await OllamaContextWindow.ensureLoaded(
+                            baseURL: config.baseURL,
+                            model: config.model,
+                            requestedTokens: tokens,
+                            keepAlive: config.keepAlive ?? "30m"
+                        )
+                    }
                     let url = Self.endpoint(config.chatCompletionsPath, baseURL: config.baseURL)
 
                     var request = URLRequest(url: url)
@@ -347,6 +369,19 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         return nil
     }
 
+    /// Ollama only: make sure the model is resident with the configured
+    /// context window before a request goes out (see `OllamaContextWindow`).
+    private func ensureOllamaContextWindow(model: String) async {
+        guard let tokens = configuration.contextWindowTokens else { return }
+        await OllamaContextWindow.ensureLoaded(
+            baseURL: configuration.baseURL,
+            model: model,
+            requestedTokens: tokens,
+            session: session,
+            keepAlive: configuration.keepAlive ?? "30m"
+        )
+    }
+
     private func chatCompletionBody(
         model: String,
         messages: [OllamaMessage],
@@ -360,6 +395,12 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
 
         if let keepAlive = configuration.keepAlive {
             body["keep_alive"] = keepAlive
+        }
+        if let tokens = configuration.contextWindowTokens {
+            // Ignored by Ollama's OpenAI-compatible endpoint today
+            // (`ensureOllamaContextWindow` does the real work), but kept so
+            // the request states the window it expects.
+            body["options"] = OllamaContextWindow.options(tokens: tokens)
         }
 
         body["messages"] = try Self.messagesToOpenAIFormat(from: messages)
@@ -585,14 +626,19 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": configuration.model,
             "prompt": "",
             "keep_alive": "30m",
             "stream": false
         ]
+        if let tokens = configuration.contextWindowTokens {
+            // Load with the full window now so the first chat request
+            // neither pays the load nor gets Ollama's smaller default.
+            body["options"] = OllamaContextWindow.options(tokens: tokens)
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        request.timeoutInterval = max(configuration.requestTimeout, 300)
+        request.timeoutInterval = max(configuration.requestTimeout, 900)
 
         _ = try await session.data(for: request)
     }

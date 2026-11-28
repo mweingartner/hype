@@ -187,15 +187,15 @@ struct ScriptNumericSafetyTests {
         #expect(result.returnValue == "2")
     }
 
-    @Test("round(2.5) returns \"3\" — rounding unchanged")
-    func inRangeRoundHalfUp() async {
+    @Test("round() rounds exact halves to even, like HyperCard (2.5 → 2, 3.5 → 4)")
+    func inRangeRoundHalfToEven() async {
         let result = await executeScript("""
         on test
-          return round(2.5)
+          return round(2.5) & "," & round(3.5) & "," & round(-2.5) & "," & round(2.51)
         end test
         """)
         #expect(result.status == .completed)
-        #expect(result.returnValue == "3")
+        #expect(result.returnValue == "2,4,-2,3")
     }
 
     @Test("trunc(3.9) returns \"3\" — formatting unchanged")

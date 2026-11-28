@@ -234,14 +234,14 @@ struct AssetRepositoryAIChatView: View {
             conversationMessages[0] = OllamaMessage(role: "system", content: systemPrompt)
         }
         conversationMessages.append(OllamaMessage(role: "user", content: userMessage))
-        conversationMessages = AIPromptBudget.trimToFit(conversationMessages)
+        conversationMessages = AIPromptBudget.trimToFit(conversationMessages, maxCharacters: AIPromptBudget.activeBudgetCharacters())
 
         let currentCardId = document.document.sortedCards.first?.id ?? UUID()
         let maxRounds = 16
         var rounds = 0
         while rounds < maxRounds {
             rounds += 1
-            conversationMessages = AIPromptBudget.trimToFit(conversationMessages)
+            conversationMessages = AIPromptBudget.trimToFit(conversationMessages, maxCharacters: AIPromptBudget.activeBudgetCharacters())
 
             do {
                 let response = try await client.chat(messages: conversationMessages, tools: tools)
