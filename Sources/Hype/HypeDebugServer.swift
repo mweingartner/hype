@@ -1607,10 +1607,9 @@ final class HypeDebugServer: @unchecked Sendable {
         guard let target = resolveScriptTarget(type: type, identifier: identifier, document: document) else {
             return .object(["error": .string("No \(type) matched '\(identifier)'.")])
         }
-        var userInfo: [AnyHashable: Any] = ["target": target]
-        if case .part(let partId) = target {
-            userInfo["partId"] = partId
-        }
+        // Scope the request to the stack the target was resolved in, so
+        // with several stacks open only that stack's window answers it.
+        let userInfo = ScriptEditorRequestRouting.userInfo(target: target, stackId: document.stack.id)
         NotificationCenter.default.post(name: .openPartScriptEditor, object: nil, userInfo: userInfo)
         return .object([
             "result": .string("Posted script editor request."),

@@ -5496,7 +5496,8 @@ struct ScriptEditorSheet: View {
 // MARK: - Resizable Script Editor Window
 
 /// Keeps a strong reference to open script editor windows, keyed by
-/// `ScriptTarget.identityKey`. The dictionary is the deduplication
+/// `ScriptTarget.windowKey(stackId:)` (the target's `identityKey`
+/// scoped to the owning stack). The dictionary is the deduplication
 /// substrate behind `openScriptEditorWindow`: a second invocation
 /// for the same target finds the existing window and refreshes it
 /// in place rather than opening a duplicate.
@@ -5521,9 +5522,8 @@ private var activeScriptWindows: [String: NSWindow] = [:]
 /// UUID for opens that have no resolvable target. Used by
 /// `openScriptEditorWindow` to find or create the window slot.
 @MainActor
-private func scriptWindowKey(for target: ScriptTarget?, partId: UUID?) -> String {
-    if let target = target { return target.identityKey }
-    if let partId = partId { return "part:\(partId.uuidString)" }
+private func scriptWindowKey(for target: ScriptTarget?, stackId: UUID) -> String {
+    if let target = target { return target.windowKey(stackId: stackId) }
     return "unkeyed:\(UUID().uuidString)"
 }
 
@@ -5565,7 +5565,7 @@ func openScriptEditorWindow(
 ) {
     let doc = document.wrappedValue.document
     let resolvedTarget = effectiveScriptTarget(in: doc, target: target, partId: partId)
-    let key = scriptWindowKey(for: resolvedTarget, partId: nil)
+    let key = scriptWindowKey(for: resolvedTarget, stackId: doc.stack.id)
 
     // If a window for this target is already open, reuse it.
     // Bring it forward, refresh the error highlight, and return

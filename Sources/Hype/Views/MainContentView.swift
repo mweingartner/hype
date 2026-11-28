@@ -1796,12 +1796,21 @@ private struct NavigationHandlers: ViewModifier {
     }
 
     private func openPartScriptEditor(notification: Notification) {
-        guard document.document.stack.userLevel.hypeUserLevel.canEditScripts else { return }
         // Command-Option-click on a part and other script-editor
-        // surfaces converge here. User-level gating stays duplicated
-        // at this boundary so synthesized notifications cannot bypass
-        // the Scripting-level requirement.
+        // surfaces converge here. Every open stack observes this
+        // notification, so only the stack that owns the request may
+        // answer — otherwise the first observer wins and binds the
+        // editor window to the wrong document.
         let info = notification.userInfo ?? [:]
+        guard ScriptEditorRequestRouting.shouldHandle(
+            userInfo: info,
+            document: document.document,
+            isKeyDocument: isKeyDocument
+        ) else { return }
+        // User-level gating stays duplicated at this boundary so
+        // synthesized notifications cannot bypass the Scripting-level
+        // requirement.
+        guard document.document.stack.userLevel.hypeUserLevel.canEditScripts else { return }
         if let target = info["target"] as? ScriptTarget {
             let partId = info["partId"] as? UUID
             openScriptEditorWindow(document: $document, partId: partId, target: target)
