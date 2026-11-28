@@ -534,11 +534,27 @@ struct MainContentView: View {
                 HypeDocumentMutationCoordinator.shared.activeDocumentBinding = trackedDocumentBinding
                 updateAutomationRegistry()
             }
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { note in
+                // Focus decides which stack automation (debug bridge, MCP)
+                // and Preferences treat as current — not whichever window
+                // appeared or changed state last.
+                guard let window = hostingWindow, (note.object as? NSWindow) === window else { return }
+                markActiveDocument()
+            }
             .onDisappear {
-                HypeAutomationRegistry.shared.remove(stackId: document.document.stack.id)
+                let stackId = document.document.stack.id
+                HypeAutomationRegistry.shared.remove(stackId: stackId)
                 scriptActivityTask?.cancel()
-                HypeDocumentMutationCoordinator.shared.activeDocumentBinding = nil
-                HypeDocumentMutationCoordinator.shared.activeCardId = nil
+                // Only clear the active document if it is this one; closing a
+                // background stack must not orphan the focused stack.
+                let coordinator = HypeDocumentMutationCoordinator.shared
+                if coordinator.activeDocumentBinding == nil
+                    || coordinator.activeDocumentBinding?.wrappedValue.document.stack.id == stackId {
+                    let next = HypeAutomationRegistry.shared.activeSessionStackId
+                        .flatMap { HypeAutomationRegistry.shared.session(stackId: $0) }
+                    coordinator.activeDocumentBinding = next?.binding
+                    coordinator.activeCardId = next?.currentCardId
+                }
             }
             .onChange(of: document.document.stack.id) { _, _ in
                 resetCurrentCardSelection()
@@ -563,14 +579,29 @@ struct MainContentView: View {
     }
 
     private func updateAutomationRegistry() {
-        HypeDocumentMutationCoordinator.shared.activeCardId = currentCardId
+        // A background stack refreshing its own state must not take over
+        // the shared "active card" / "active stack" from the focused one.
+        let isKey = isKeyDocument
+        if isKey {
+            HypeDocumentMutationCoordinator.shared.activeCardId = currentCardId
+        }
         HypeAutomationRegistry.shared.upsert(
             binding: trackedDocumentBinding,
             currentCardId: effectiveCurrentCardId,
             selectedPartIds: selectedPartIds,
             currentTool: currentTool,
-            editingBackground: editingBackground
+            editingBackground: editingBackground,
+            makeActive: isKey
         )
+    }
+
+    /// Make this stack the one automation clients and Preferences treat as
+    /// current. Called when its window becomes key.
+    private func markActiveDocument() {
+        HypeDocumentMutationCoordinator.shared.activeDocumentBinding = trackedDocumentBinding
+        HypeDocumentMutationCoordinator.shared.activeCardId = currentCardId
+        updateAutomationRegistry()
+        HypeAutomationRegistry.shared.markActive(stackId: document.document.stack.id)
     }
 
     private func coerceCurrentToolForUserLevel() {

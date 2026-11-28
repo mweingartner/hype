@@ -416,7 +416,7 @@ final class HypeDebugServer: @unchecked Sendable {
 
     @MainActor
     private func descriptor() -> [String: Any] {
-        let document = debugLoadedDocument ?? HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document
+        let document = activeDebugDocument()
         let bundle = Bundle.main
         return [
             "protocolVersion": 1,
@@ -432,6 +432,10 @@ final class HypeDebugServer: @unchecked Sendable {
             "appBuild": bundle.infoDictionary?["CFBundleVersion"] as? String ?? NSNull(),
             "activeDocumentName": document?.stack.name ?? NSNull(),
             "activeDocumentId": document?.stack.id.uuidString ?? NSNull(),
+            // true when requests target a copy loaded from disk without a
+            // window (`debug/openDocument` without `display`), so edits
+            // never reach an open stack window.
+            "activeDocumentHeadless": debugLoadedDocument != nil,
             "activeDocumentPath": {
                 guard let doc = document else { return NSNull() }
                 return URL(fileURLWithPath: doc.stack.name).absoluteString as NSString
@@ -861,14 +865,25 @@ final class HypeDebugServer: @unchecked Sendable {
             }
         }
 
-        let openError = await openImportedDocument(at: url)
+        // `display: true` must really open a window. (It used to call
+        // `openImportedDocument(at:)` with the default `display: false`, which
+        // only loaded a headless copy — so `getState` reported that copy while
+        // window-backed requests such as `openScriptEditor` used a different
+        // open stack.)
+        let openError = await openImportedDocument(at: url, display: true)
         if let openError {
             return jsonRPCError(id: id, code: -32002, message: openError.localizedDescription)
         }
         let expectedName = expectedStackName(forOpenedDocumentAt: url)
-        await waitForActiveDocument(named: expectedName)
-        if let expectedName,
-           HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document.stack.name != expectedName {
+        let opened: Bool
+        if let stackId = Self.packageStackId(at: url) {
+            opened = await waitForOpenedStack(id: stackId)
+        } else {
+            await waitForActiveDocument(named: expectedName)
+            opened = expectedName == nil
+                || HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document.stack.name == expectedName
+        }
+        if !opened {
             do {
                 let document = try HypeSQLiteStackStore().load(fromPackageAt: url)
                 debugLoadedDocument = document
@@ -879,11 +894,38 @@ final class HypeDebugServer: @unchecked Sendable {
         } else {
             debugLoadedDocument = nil
         }
-        if let document = debugLoadedDocument ?? HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document {
-            HypeDocumentMutationCoordinator.shared.activeCardId = document.sortedCards.first?.id
+        if let document = activeDebugDocument() {
+            let windowCardId = debugLoadedDocument == nil
+                ? HypeAutomationRegistry.shared.activeSession()?.currentCardId
+                : nil
+            HypeDocumentMutationCoordinator.shared.activeCardId = windowCardId ?? document.sortedCards.first?.id
         }
         try? writeDescriptor()
         return jsonRPCResult(id: id, result: descriptor())
+    }
+
+    /// The stack id recorded in a `.hype` package's manifest, without
+    /// decoding the whole document. `nil` for non-package files.
+    nonisolated static func packageStackId(at url: URL) -> UUID? {
+        struct ManifestStackId: Decodable { let stackId: UUID }
+        let manifestURL = url.appendingPathComponent(HypeSQLiteStackStore.manifestFileName)
+        guard let data = try? Data(contentsOf: manifestURL) else { return nil }
+        return (try? JSONDecoder().decode(ManifestStackId.self, from: data))?.stackId
+    }
+
+    /// Wait (up to 5 s) for a window for `id` to register, then make it the
+    /// active stack so subsequent requests target it.
+    @MainActor
+    private func waitForOpenedStack(id: UUID) async -> Bool {
+        for _ in 0..<50 {
+            if let session = HypeAutomationRegistry.shared.session(stackId: id) {
+                HypeAutomationRegistry.shared.markActive(stackId: id)
+                HypeDocumentMutationCoordinator.shared.activeDocumentBinding = session.binding
+                return true
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
     }
 
     @MainActor
@@ -1328,6 +1370,16 @@ final class HypeDebugServer: @unchecked Sendable {
 
     @MainActor
     private func documentBackend() -> HypeMCPDocumentBackend? {
+        // Same precedence as `activeDebugDocument()`.
+        if let document = debugLoadedDocument {
+            let currentCardId = HypeDocumentMutationCoordinator.shared.activeCardId
+                ?? document.sortedCards.first?.id
+            return HypeMCPDocumentBackend(
+                document: document,
+                currentCardId: currentCardId,
+                allowMutations: allowMCPMutations()
+            )
+        }
         if let session = HypeAutomationRegistry.shared.activeSession() {
             return HypeMCPDocumentBackend(
                 document: session.document,
@@ -1335,15 +1387,6 @@ final class HypeDebugServer: @unchecked Sendable {
                 selectedPartIds: session.selectedPartIds,
                 currentTool: session.currentTool.rawValue,
                 editingBackground: session.editingBackground,
-                allowMutations: allowMCPMutations()
-            )
-        }
-        if let document = debugLoadedDocument {
-            let currentCardId = HypeDocumentMutationCoordinator.shared.activeCardId
-                ?? document.sortedCards.first?.id
-            return HypeMCPDocumentBackend(
-                document: document,
-                currentCardId: currentCardId,
                 allowMutations: allowMCPMutations()
             )
         }
@@ -1500,6 +1543,21 @@ final class HypeDebugServer: @unchecked Sendable {
         arguments: [String: HypeMCPJSONValue],
         applyMutation: Bool
     ) async -> (text: String, isError: Bool) {
+        // Same precedence as `activeDebugDocument()`.
+        if let document = debugLoadedDocument {
+            let backend = HypeMCPDocumentBackend(
+                document: document,
+                currentCardId: HypeDocumentMutationCoordinator.shared.activeCardId ?? document.sortedCards.first?.id,
+                allowMutations: allowMCPMutations()
+            )
+            let result = await backend.callTool(name: name, arguments: arguments)
+            let isError = result.objectValue?["error"] != nil
+            if applyMutation, !isError {
+                debugLoadedDocument = backend.document
+            }
+            return (debugJSONText(result.jsonObject), isError)
+        }
+
         if let session = HypeAutomationRegistry.shared.activeSession() {
             let backend = HypeMCPDocumentBackend(
                 document: session.document,
@@ -1518,20 +1576,6 @@ final class HypeDebugServer: @unchecked Sendable {
                     currentCardId: backend.currentCardId,
                     actionName: "Debug MCP \(name)"
                 )
-            }
-            return (debugJSONText(result.jsonObject), isError)
-        }
-
-        if let document = debugLoadedDocument {
-            let backend = HypeMCPDocumentBackend(
-                document: document,
-                currentCardId: HypeDocumentMutationCoordinator.shared.activeCardId ?? document.sortedCards.first?.id,
-                allowMutations: allowMCPMutations()
-            )
-            let result = await backend.callTool(name: name, arguments: arguments)
-            let isError = result.objectValue?["error"] != nil
-            if applyMutation, !isError {
-                debugLoadedDocument = backend.document
             }
             return (debugJSONText(result.jsonObject), isError)
         }
@@ -1605,7 +1649,13 @@ final class HypeDebugServer: @unchecked Sendable {
         let type = arguments.objectTypeArgument
         let identifier = arguments.identifierArgument
         guard let target = resolveScriptTarget(type: type, identifier: identifier, document: document) else {
-            return .object(["error": .string("No \(type) matched '\(identifier)'.")])
+            return .object(["error": .string("No \(type) matched '\(identifier)' in stack '\(document.stack.name)'.")])
+        }
+        // The editor is opened by the stack's own window; a headless debug
+        // load has none, so say so instead of reporting a request no window
+        // will answer.
+        guard HypeAutomationRegistry.shared.session(stackId: document.stack.id) != nil else {
+            return .object(["error": .string("Stack '\(document.stack.name)' is not open in a window. Use debug/openDocument with display: true.")])
         }
         // Scope the request to the stack the target was resolved in, so
         // with several stacks open only that stack's window answers it.
@@ -1674,11 +1724,19 @@ final class HypeDebugServer: @unchecked Sendable {
     }
 
     @MainActor
+    /// The document every debug request targets — one rule for all of them,
+    /// so `getState` and object-resolving requests always agree:
+    /// an explicit headless load (`debug/openDocument` without `display`)
+    /// first, then the focused stack window, then the coordinator's active
+    /// document.
     private func activeDebugDocument() -> HypeDocument? {
+        if let debugLoadedDocument {
+            return debugLoadedDocument
+        }
         if let session = HypeAutomationRegistry.shared.activeSession() {
             return session.document
         }
-        return debugLoadedDocument ?? HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document
+        return HypeDocumentMutationCoordinator.shared.activeDocumentBinding?.wrappedValue.document
     }
 
     @MainActor

@@ -70,15 +70,20 @@ private func makePacmanAccessibilityTestbed() throws -> HypeDocument {
     return document
 }
 
+/// Writes the testbed as a SQLite `.hype` package — the only stack format
+/// the app and the debug bridge open. (It used to write a flat JSON file,
+/// which the app treated as a HyperCard import and refused.)
 private func write(_ document: HypeDocument, to url: URL) throws {
     try FileManager.default.createDirectory(
         at: url.deletingLastPathComponent(),
         withIntermediateDirectories: true
     )
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-    let data = try encoder.encode(document)
-    try data.write(to: url, options: [.atomic])
+    var isDirectory: ObjCBool = false
+    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+        // Replace a legacy flat-JSON testbed with the package.
+        try FileManager.default.removeItem(at: url)
+    }
+    try HypeSQLiteStackStore().save(document, toPackageAt: url)
 }
 
 let outputPath = CommandLine.arguments.dropFirst().first
