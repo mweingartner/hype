@@ -129,6 +129,7 @@ struct AIChatPanel: View {
                     .accessibilityLabel("Clear Chat")
                     .accessibilityIdentifier(HypeAccessibilityID.aiClearChat)
                 }
+                AIThinkingMenu()
                 Text(currentModelDisplay)
                     .font(.system(size: 10))
                     .foregroundColor(.secondary)

@@ -724,6 +724,11 @@ public actor OllamaToolClient: HypeAIClient {
             // reloads the model with a different num_ctx.
             "options": OllamaContextWindow.options(tokens: OllamaContextWindow.configuredTokens()),
         ]
+        if let think = HypeAIReasoning.current().ollamaNativeThink,
+           let url = URL(string: baseURL),
+           await OllamaContextWindow.supportsThinking(baseURL: url, model: requestModel) {
+            body["think"] = think
+        }
         if let system {
             body["system"] = system
         }
@@ -770,11 +775,13 @@ public actor OllamaToolClient: HypeAIClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.timeoutInterval = timeouts.request
 
+        let modelThinks = await OllamaContextWindow.supportsThinking(baseURL: URL(string: baseURL)!, model: model)
         let body = try Self.requestBodyObject(
             model: model,
             messages: messages,
             tools: tools,
-            format: format
+            format: format,
+            modelThinks: modelThinks
         )
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -1253,7 +1260,8 @@ public actor OllamaToolClient: HypeAIClient {
         model: String,
         messages: [OllamaMessage],
         tools: [OllamaTool],
-        format: OllamaResponseFormat?
+        format: OllamaResponseFormat?,
+        modelThinks: Bool = false
     ) throws -> [String: Any] {
         var body: [String: Any] = [
             "model": model,
@@ -1276,6 +1284,9 @@ public actor OllamaToolClient: HypeAIClient {
             // long-context models support. See `OllamaContextWindow`.
             "options": OllamaContextWindow.options(tokens: OllamaContextWindow.configuredTokens()),
         ]
+        if modelThinks, let think = HypeAIReasoning.current().ollamaNativeThink {
+            body["think"] = think
+        }
 
         let encodedMessages = try JSONEncoder().encode(messages)
         body["messages"] = try JSONSerialization.jsonObject(with: encodedMessages)

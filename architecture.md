@@ -2,7 +2,7 @@
 type: architecture
 title: Hype Architecture
 description: The product and runtime architecture — source of truth for subsystems, persistence, scripting, rendering, AI, and platform footprint.
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 
 # Hype Architecture
@@ -2019,21 +2019,45 @@ is `await ollamaModels()`.
 
 Script editing happens in a dedicated window (`ScriptEditor.swift`).
 It hosts a TextKit 1 `HypeTalkCodeTextView` via `HypeTalkTextView.swift`
-(theme-driven colors, monospaced, disables smart
-quotes/dashes/auto-correct), with a sidebar of ~50 templates grouped by
-category (Events, Navigation, Variables, Control, SpriteKit, AI, Network, …)
-for quick insertion. The editor also understands scene-level and node-level
+(theme-driven colors, SF Mono, disables smart
+quotes/dashes/auto-correct). The left sidebar is the **Snippet Library**
+(`ScriptLibraryView`): a search field (⇧⌘L) over `HypeTalkSnippetCatalog`
+(~120 snippets in 15 categories, each with a kind — handler, statement or
+expression — a one-line summary and Xcode-style `<#placeholder#>` tokens),
+"Suggested" snippets for the target's kind, collapsible categories, and a
+preview pane with syntax colors and a note on where the snippet will go.
+Snippets insert by double-click, Return, the Insert button, or drag and drop
+onto the exact spot in the script. Placement is planned by
+`HypeTalkSnippetInsertion` (HypeCore, unit-tested): handlers never nest —
+they go after the handler holding the caret with one blank line around them,
+and an existing handler of the same name is jumped to instead of duplicated;
+statements go on their own line inside the handler at the caret, indented to
+their block (above the line when the caret is at its start, otherwise below);
+statements typed outside every handler go into the target's default handler
+(`mouseUp`, `openCard`, …), created if needed; block snippets (`if`,
+`repeat`) wrap a multi-line selection; expressions replace the selection
+inline. The caret ends on the first placeholder; Tab/Shift-Tab move between
+placeholders, clicking one selects it, they are drawn as tinted pills, and
+`HypeTalkSyntaxChecker` reports any left unfilled. Every catalog snippet is
+tested to pass the syntax checker once inserted. Both sidebars can be hidden
+(⌃⌘L library, ⌥⌘0 Script AI) and remember their state. The editor also understands scene-level and node-level
 scripts as first-class targets, so jump-to-script actions from the property
 inspector, scene guide, and repository usage views can open the exact script
 surface that owns a behaviour. Syntax highlighting goes through a separate
 `HypeTalkHighlighter` pass that emits `[HighlightToken]` records over
 `Range<String.Index>` so highlight categories
 (keyword/command/objectType/constant/string/number/comment/operator)
-land on exact character ranges. A `CompletionPopup` table view offers
-arrow-key-navigated, Enter-to-insert completions.
+land on exact character ranges. Esc (NSTextView completion) offers HypeTalk
+vocabulary, the script's own words, and part names.
 The editor column is a full code editor: a line-number gutter
 (`HypeTalkLineNumberRulerView`) that marks error lines and selects a line on
-click, a full-width current-line band, a handler jump menu, Find/Replace
+click, a full-width current-line band, an Xcode-style jump bar (target ›
+handler at the caret, click to jump), matching-block highlight (the
+`on`/`end`, `repeat`/`end repeat`, `if`/`else`/`end if` keywords of the block
+under the caret are outlined, via `HypeTalkBlockStructure`), smart Return
+(`HypeTalkReturnKey`: keeps indentation, indents after an opener, snaps
+`end`/`else` back to their block, and closes a just-opened handler, loop or
+`if` with its `end` line), Find/Replace
 (the text view's find bar), Go to Line (⌘L), Shift Left/Right (⌘[ / ⌘]),
 Comment (⌘/), Format (⌃I), and a status bar with caret line/column, line
 count, and syntax state. Commands edit through `ScriptEditorController`, so
@@ -2801,6 +2825,22 @@ Completions bridge for OpenAI-compatible providers:
 
 - selected Ollama authoring uses Ollama's OpenAI-compatible
   `/v1/chat/completions` endpoint via `Configuration.ollama(...)`
+- **Thinking level.** `HypeAIReasoning` (Off / Light / Full, default Light,
+  `hype.ai.reasoning`) is sent as `reasoning_effort` (`none` / `low` /
+  omitted) on every Ollama Chat Completions request, and as `think`
+  (`false` / `"low"` / omitted) on native `/api/chat` and `/api/generate`.
+  Thinking models can otherwise reason for minutes before writing a short
+  script: one measured Script AI request spent ~32,000 thinking tokens
+  (360 s) on a 2,800-character script; Light took 64 s and Off 17.5 s for
+  the same request. Script AI and the AI assistant both show a
+  "Thinking:" menu (`AIThinkingMenu`).
+- **Streaming.** Script AI calls `streamCompletion`, which streams the reply
+  (`delta.reasoning` and `delta.content`) so the pane shows "Thinking… N
+  tokens", then the script as it is written, with elapsed time; it also
+  avoids idle timeouts on long generations. An empty reply is returned as
+  is rather than re-asked (re-asking doubled the wait). The system prompt
+  is byte-identical across requests so Ollama's prefix cache reuses the
+  ~26k-token guide (measured: 9.3 s cold, 0.6 s cached).
 - llama.cpp, Z.ai, and MiniMax use the same bridge with provider-specific base
   URLs, API keys, and model-list paths
 - llama-swap wraps this bridge through `LlamaSwapClient` so model swaps happen

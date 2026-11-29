@@ -790,6 +790,8 @@ public struct Parser: Sendable {
                 skipNewlines()
                 return .go(destination: .literal("\(tok.value) marked card"))
             }
+            // `go next card` is the same as `go next`.
+            if current.type == .card { _ = advance() }
             skipNewlines()
             return .go(destination: .literal(tok.value))
         case .first:
@@ -816,6 +818,8 @@ public struct Parser: Sendable {
             let lower = current.value.lowercased()
             if lower == "previous" || lower == "prev" || lower == "back" {
                 let tok = advance()
+                // `go previous card` / `go prev card` is the same as `go previous`.
+                if lower != "back", current.type == .card { _ = advance() }
                 skipNewlines()
                 return .go(destination: .literal(tok.value))
             }

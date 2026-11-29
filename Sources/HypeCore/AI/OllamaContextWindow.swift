@@ -42,7 +42,11 @@ public enum OllamaContextWindow {
 
     private actor State {
         var maxContextByModel: [String: Int] = [:]
+        var thinkingByModel: [String: Bool] = [:]
         var lastVerified: [String: Date] = [:]
+
+        func supportsThinking(_ model: String) -> Bool? { thinkingByModel[model] }
+        func setSupportsThinking(_ value: Bool, for model: String) { thinkingByModel[model] = value }
 
         func maxContext(for model: String) -> Int? { maxContextByModel[model] }
         func setMaxContext(_ value: Int, for model: String) { maxContextByModel[model] = value }
@@ -114,12 +118,38 @@ public enum OllamaContextWindow {
         request.timeoutInterval = 30
         request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model])
         guard let (data, _) = try? await session.data(for: request),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let maxContext = modelMaxContext(fromShowResponse: json) else {
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return requested
+        }
+        if let capabilities = json["capabilities"] as? [String] {
+            await state.setSupportsThinking(capabilities.contains("thinking"), for: model)
+        }
+        guard let maxContext = modelMaxContext(fromShowResponse: json) else {
             return requested
         }
         await state.setMaxContext(maxContext, for: model)
         return min(requested, maxContext)
+    }
+
+    /// Whether `model` can think (its `/api/show` capabilities include
+    /// "thinking"). Sending a thinking level to a model without that
+    /// capability can make Ollama reject the request, so callers only send
+    /// one when this is true. Unknown (show failed) counts as false.
+    public static func supportsThinking(baseURL: URL, model: String, session: URLSession = .shared) async -> Bool {
+        if let cached = await state.supportsThinking(model) { return cached }
+        var request = URLRequest(url: baseURL.appendingPathComponent("api/show"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 30
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": model])
+        guard let (data, _) = try? await session.data(for: request),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let capabilities = json["capabilities"] as? [String] else {
+            return false
+        }
+        let thinks = capabilities.contains("thinking")
+        await state.setSupportsThinking(thinks, for: model)
+        return thinks
     }
 
     /// `<family>.context_length` from an `/api/show` response's `model_info`.

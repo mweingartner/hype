@@ -21,12 +21,12 @@ struct ScriptEditorAITests {
         #expect(AISpeechCapture.silenceAutoSubmitDelaySeconds <= 4)
     }
 
-    @Test("script editor exposes HypeTalk speech templates")
+    @Test("script editor library exposes HypeTalk speech snippets")
     func scriptEditorExposesSpeechTemplates() {
-        let names = scriptEditorTemplateNames(for: "Speech")
-        #expect(names.contains("say text"))
-        #expect(names.contains("activate listener"))
-        #expect(names.contains("deactivate listener"))
+        let names = HypeTalkSnippetCatalog.snippets(in: "Sound & Speech").map(\.title)
+        #expect(names.contains("say"))
+        #expect(names.contains("start listening"))
+        #expect(names.contains("stop listening"))
         #expect(names.contains("on listen"))
     }
 

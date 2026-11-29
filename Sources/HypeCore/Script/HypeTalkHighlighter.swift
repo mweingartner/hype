@@ -81,6 +81,28 @@ public struct HypeTalkHighlighter: Sendable {
         "item", "line", "first", "second", "third", "last", "middle", "any",
     ]
 
+    /// Words the Script Editor offers for completion (Esc): language
+    /// vocabulary plus common built-in functions, properties and turtle
+    /// commands.
+    public static let completionVocabulary: [String] = {
+        let extras = [
+            "mouseUp", "mouseDown", "mouseEnter", "mouseLeave", "mouseWithin", "openCard", "closeCard",
+            "openStack", "closeStack", "openField", "closeField", "enterKey", "returnInField", "keyDown",
+            "idle", "valueChanged", "sceneDidLoad", "frameUpdate", "beginContact", "endContact",
+            "answer", "length", "offset", "random", "round", "trunc", "sqrt", "abs", "min", "max",
+            "sum", "average", "charToNum", "numToChar", "value", "the", "result", "target",
+            "short", "name", "number", "visible", "loc", "location", "textColor", "fillColor",
+            "forward", "back", "right", "left", "setHeading", "setPos", "penUp", "penDown",
+            "setPenColor", "setPenWidth", "setFillColor", "beginFill", "endFill", "circle", "arc",
+            "dot", "clearScreen", "turtle", "seconds", "ticks", "empty", "return", "space",
+            "quote", "comma", "true", "false", "lines", "words", "items", "chars", "cards",
+        ]
+        var seen = Set<String>()
+        return (Array(keywords) + Array(commands) + Array(objectTypes) + Array(constants) + Array(operators) + extras)
+            .filter { seen.insert($0.lowercased()).inserted }
+            .sorted()
+    }()
+
     public init() {}
 
     /// Highlight the given HypeTalk source, returning an array of tokens with

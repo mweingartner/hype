@@ -251,7 +251,8 @@ public enum HypeAIConfiguration {
                     host: normalized(defaults.string(forKey: "ollamaHost")) ?? "localhost",
                     port: normalized(defaults.string(forKey: "ollamaPort")) ?? "11434",
                     model: normalized(defaults.string(forKey: "ollamaModel")) ?? "llama3.2",
-                    contextWindowTokens: OllamaContextWindow.configuredTokens(defaults: defaults)
+                    contextWindowTokens: OllamaContextWindow.configuredTokens(defaults: defaults),
+                    reasoningEffort: HypeAIReasoning.current(defaults: defaults).ollamaReasoningEffort
                 )
             )
         case .llamaSwap:
@@ -344,5 +345,67 @@ public enum HypeAIConfiguration {
         }
         guard !trimmedPort.isEmpty else { return nil }
         return URL(string: "http://\(trimmedHost):\(trimmedPort)")
+    }
+}
+
+
+/// How much a thinking model may reason before it answers. Thinking models
+/// can spend minutes reasoning before writing a short script (one measured
+/// Script AI request: ~32,000 thinking tokens, 6 minutes, for a 2,800-char
+/// script), so the Script Editor lets the user trade depth for speed.
+public enum HypeAIReasoning: String, CaseIterable, Sendable, Identifiable {
+    /// No thinking: fastest (seconds). The syntax-check loop still fixes
+    /// errors, but logic is less carefully worked out.
+    case off
+    /// A short think (`reasoning_effort: low`): roughly 5x faster than full.
+    case light
+    /// The model's default, unbounded thinking.
+    case full
+
+    public var id: String { rawValue }
+
+    /// Applies to every Ollama request Hype makes (Script AI, the AI
+    /// assistant, `ask ai`). Other providers ignore it.
+    public static let defaultsKey = "hype.ai.reasoning"
+    public static let defaultLevel: HypeAIReasoning = .light
+
+    public static func current(defaults: UserDefaults = .standard) -> HypeAIReasoning {
+        defaults.string(forKey: defaultsKey).flatMap(HypeAIReasoning.init(rawValue:)) ?? defaultLevel
+    }
+
+    /// Value for Ollama's OpenAI-compatible `reasoning_effort`; nil means
+    /// "don't send it" (model default).
+    public var ollamaReasoningEffort: String? {
+        switch self {
+        case .off: return "none"
+        case .light: return "low"
+        case .full: return nil
+        }
+    }
+
+    /// Value for Ollama's native `think` field (`/api/chat`,
+    /// `/api/generate`); nil means "don't send it".
+    public var ollamaNativeThink: Any? {
+        switch self {
+        case .off: return false
+        case .light: return "low"
+        case .full: return nil
+        }
+    }
+
+    public var title: String {
+        switch self {
+        case .off: return "Off"
+        case .light: return "Light"
+        case .full: return "Full"
+        }
+    }
+
+    public var help: String {
+        switch self {
+        case .off: return "No thinking — fastest. Best for small, clear requests."
+        case .light: return "A short think before writing — a good balance of speed and care."
+        case .full: return "Unlimited thinking — slowest (can take minutes), most careful."
+        }
     }
 }

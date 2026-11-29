@@ -206,6 +206,108 @@ final class HypeTalkCodeTextView: NSTextView {
     }
     var errorLineColor: NSColor = NSColor.systemRed.withAlphaComponent(0.16)
     var currentLineColor: NSColor?
+    /// Tint for snippet placeholder tokens and matching-block marks.
+    var accentColor: NSColor = .controlAccentColor
+
+    /// `<#placeholder#>` tokens, drawn as rounded pills behind the text.
+    var placeholderRanges: [NSRange] = [] {
+        didSet { if placeholderRanges != oldValue { needsDisplay = true } }
+    }
+    /// Keywords of the block the caret is on (`repeat` … `end repeat`).
+    var matchedKeywordRanges: [NSRange] = [] {
+        didSet { if matchedKeywordRanges != oldValue { needsDisplay = true } }
+    }
+    /// Words offered by completion (Esc) besides the script's own words.
+    var completionVocabulary: [String] = []
+    /// A library snippet was dropped: (snippet id, character index).
+    var onSnippetDrop: ((String, Int) -> Void)?
+
+    static let snippetPasteboardType = NSPasteboard.PasteboardType("com.hype.script-snippet")
+
+    override func awakeFromNib() {
+        super.awakeFromNib()
+        registerSnippetDrops()
+    }
+
+    func registerSnippetDrops() {
+        registerForDraggedTypes(registeredDraggedTypes + [Self.snippetPasteboardType])
+    }
+
+    // MARK: Placeholders & Tab
+
+    /// Shift-Tab: previous placeholder, else outdent the line(s).
+    override func insertBacktab(_ sender: Any?) {
+        if selectPlaceholder(forward: false) { return }
+        if let edit = ScriptEditorText.shiftIndent(text: string, selection: selectedRange(), right: false) {
+            if shouldChangeText(in: edit.range, replacementString: edit.replacement) {
+                textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+                didChangeText()
+                setSelectedRange(edit.newSelection)
+            }
+        }
+    }
+
+    /// Select the next/previous `<#placeholder#>`; false when there are none.
+    @discardableResult
+    func selectPlaceholder(forward: Bool) -> Bool {
+        guard let match = HypeTalkPlaceholder.next(in: string, after: selectedRange(), forward: forward) else { return false }
+        setSelectedRange(match.range)
+        scrollRangeToVisible(match.range)
+        return true
+    }
+
+    // MARK: Completion (Esc / ⌥Esc)
+
+    override func completions(forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
+        let ns = string as NSString
+        guard charRange.length > 0, NSMaxRange(charRange) <= ns.length else { return nil }
+        let prefix = ns.substring(with: charRange).lowercased()
+        var seen = Set<String>()
+        var words: [String] = []
+        let scriptWords = string.components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count > 2 && $0.first?.isLetter == true }
+        for word in completionVocabulary + scriptWords {
+            let key = word.lowercased()
+            guard key.hasPrefix(prefix), key != prefix, seen.insert(key).inserted else { continue }
+            words.append(word)
+        }
+        index.pointee = -1
+        return words.sorted { $0.count != $1.count ? $0.count < $1.count : $0.lowercased() < $1.lowercased() }
+    }
+
+    // MARK: Snippet drag and drop
+
+    private func hasSnippet(_ info: NSDraggingInfo) -> Bool {
+        info.draggingPasteboard.types?.contains(Self.snippetPasteboardType) == true
+    }
+
+    private func dropIndex(_ info: NSDraggingInfo) -> Int {
+        let point = convert(info.draggingLocation, from: nil)
+        return characterIndexForInsertion(at: point)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard hasSnippet(sender) else { return super.draggingEntered(sender) }
+        window?.makeFirstResponder(self)
+        setSelectedRange(NSRange(location: dropIndex(sender), length: 0))
+        return .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard hasSnippet(sender) else { return super.draggingUpdated(sender) }
+        setSelectedRange(NSRange(location: dropIndex(sender), length: 0))
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard hasSnippet(sender),
+              let data = sender.draggingPasteboard.data(forType: Self.snippetPasteboardType),
+              let id = String(data: data, encoding: .utf8) else {
+            return super.performDragOperation(sender)
+        }
+        onSnippetDrop?(id, dropIndex(sender))
+        return true
+    }
 
     /// Line-start cache shared with the gutter; refreshed on every edit.
     private(set) var lineStarts: [Int] = [0]
@@ -223,11 +325,47 @@ final class HypeTalkCodeTextView: NSTextView {
                 lineRect.fill()
             }
         }
+        drawTokens(in: rect)
         guard !errorLines.isEmpty else { return }
         errorLineColor.setFill()
         for line in errorLines {
             if let lineRect = fullWidthRect(forLine: line), lineRect.intersects(rect) {
                 lineRect.fill()
+            }
+        }
+    }
+
+    /// Rounded pills behind placeholders and the matched block keywords.
+    private func drawTokens(in dirty: NSRect) {
+        guard let layoutManager, let textContainer else { return }
+        let length = (string as NSString).length
+        func rects(for range: NSRange) -> [NSRect] {
+            guard NSMaxRange(range) <= length, range.length > 0 else { return [] }
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var result: [NSRect] = []
+            layoutManager.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: textContainer) { rect, _ in
+                result.append(rect.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y))
+            }
+            return result
+        }
+        for range in matchedKeywordRanges {
+            for rect in rects(for: range) where rect.intersects(dirty) {
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: -1.5, dy: 0.5), xRadius: 3, yRadius: 3)
+                accentColor.withAlphaComponent(0.14).setFill()
+                path.fill()
+                accentColor.withAlphaComponent(0.45).setStroke()
+                path.lineWidth = 1
+                path.stroke()
+            }
+        }
+        for range in placeholderRanges {
+            for rect in rects(for: range) where rect.intersects(dirty) {
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0, dy: 1), xRadius: 4, yRadius: 4)
+                accentColor.withAlphaComponent(0.22).setFill()
+                path.fill()
+                accentColor.withAlphaComponent(0.5).setStroke()
+                path.lineWidth = 1
+                path.stroke()
             }
         }
     }
@@ -471,6 +609,25 @@ final class ScriptEditorController: ObservableObject {
             actionName: actionName,
             select: NSRange(location: caret, length: 0)
         )
+    }
+
+    /// Apply a snippet insertion plan as one undoable edit, then put the
+    /// caret (or the first placeholder) where the user types next and make
+    /// sure it is visible and focused.
+    @discardableResult
+    func apply(_ plan: HypeTalkSnippetInsertion.Plan, actionName: String) -> Bool {
+        guard let textView else { return false }
+        if plan.changesText {
+            guard replace(range: plan.range, with: plan.replacement, actionName: actionName, select: plan.selection) else { return false }
+        } else {
+            textView.setSelectedRange(plan.selection)
+        }
+        textView.window?.makeFirstResponder(textView)
+        let inserted = NSRange(location: plan.range.location, length: (plan.replacement as NSString).length)
+        textView.scrollRangeToVisible(inserted)
+        textView.scrollRangeToVisible(plan.selection)
+        refreshCaret()
+        return true
     }
 
     func apply(_ edit: ScriptEditorText.Edit?, actionName: String) {

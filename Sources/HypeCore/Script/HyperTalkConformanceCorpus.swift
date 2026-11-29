@@ -605,6 +605,22 @@ public enum HyperTalkConformanceCorpus {
               return names & ":" & (the number of this card = startCard)
             end runTest
             """, expected: "123:true"),
+        .init(id: "handler.go-next-card", category: "Handlers", title: "go next card / go previous card match go next / go previous", script: """
+            function runTest
+              put the number of this card into startCard
+              go to card 1
+              go next card
+              put the number of this card into a
+              go next
+              put the number of this card into b
+              go previous card
+              put the number of this card into c
+              go prev card
+              put the number of this card into d
+              go to card startCard
+              return a & b & c & d
+            end runTest
+            """, expected: "2321"),
         .init(id: "handler.function-vs-command", category: "Handlers", title: "Same name as function and command stay separate", script: """
             function double n
               return n * 2

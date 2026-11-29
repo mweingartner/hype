@@ -32,6 +32,15 @@ struct ScriptEditorAIView: View {
     @State private var progressText = "Working…"
     @State private var activeRequestTask: Task<Void, Never>?
     @State private var historyIndex: Int = -1
+    /// Live progress of the request in flight (streamed from the model).
+    @State private var liveProgress: LiveProgress?
+    @State private var requestStarted = Date()
+
+    struct LiveProgress: Equatable {
+        var draft: Int
+        var reasoningCharacters: Int
+        var content: String
+    }
     @FocusState private var isPromptFocused: Bool
 
     struct ScriptAIMessage: Identifiable, Equatable {
@@ -67,14 +76,8 @@ struct ScriptEditorAIView: View {
                                 .id(message.id)
                         }
                         if isProcessing {
-                            HStack(spacing: 6) {
-                                ProgressView().scaleEffect(0.6)
-                                Text(progressText)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                            }
-                            .id("progress")
+                            liveProgressCard
+                                .id("progress")
                         }
                     }
                     .padding(8)
@@ -85,6 +88,9 @@ struct ScriptEditorAIView: View {
                             proxy.scrollTo(last.id, anchor: .bottom)
                         }
                     }
+                }
+                .onChange(of: liveProgress?.content.count) { _, _ in
+                    proxy.scrollTo("progress", anchor: .bottom)
                 }
             }
 
@@ -109,6 +115,7 @@ struct ScriptEditorAIView: View {
             Text("Script AI")
                 .font(.headline)
             Spacer()
+            AIThinkingMenu(isDisabled: isProcessing)
             if !messages.isEmpty {
                 Button {
                     messages.removeAll()
@@ -135,6 +142,60 @@ struct ScriptEditorAIView: View {
                 .foregroundColor(.secondary)
         }
         .padding(.vertical, 4)
+    }
+
+    // MARK: - Live progress
+
+    private var liveProgressCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text(liveStatusText)
+                    .font(.system(size: 11, weight: .medium))
+                Spacer()
+                TimelineView(.periodic(from: requestStarted, by: 1)) { context in
+                    Text(Self.elapsed(since: requestStarted, now: context.date))
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let live = liveProgress, !live.content.isEmpty {
+                Text(Self.tail(of: live.content, lines: 10))
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.secondary)
+                    .lineLimit(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.08)))
+                    .accessibilityLabel("Reply so far")
+            }
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.2)))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("scriptAI.progress")
+    }
+
+    private var liveStatusText: String {
+        guard let live = liveProgress else { return progressText }
+        let draft = live.draft > 1 ? "Draft \(live.draft): " : ""
+        if live.content.isEmpty {
+            if live.reasoningCharacters == 0 { return draft + "Reading the request…" }
+            // ~4 characters per token.
+            let tokens = live.reasoningCharacters / 4
+            return draft + "Thinking… \(tokens.formatted()) tokens"
+        }
+        let lines = live.content.components(separatedBy: "\n").count
+        return draft + "Writing… \(lines) line\(lines == 1 ? "" : "s")"
+    }
+
+    static func elapsed(since start: Date, now: Date) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(start)))
+        return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(String(format: "%02d", seconds % 60))s"
+    }
+
+    static func tail(of text: String, lines count: Int) -> String {
+        text.components(separatedBy: "\n").suffix(count).joined(separator: "\n")
     }
 
     // MARK: - Messages
@@ -375,6 +436,8 @@ struct ScriptEditorAIView: View {
         prompt = ""
         isProcessing = true
         progressText = "Writing…"
+        requestStarted = Date()
+        liveProgress = LiveProgress(draft: 1, reasoningCharacters: 0, content: "")
 
         let currentScript = scriptText
         let conversation = [
@@ -391,7 +454,20 @@ struct ScriptEditorAIView: View {
                     request: request,
                     currentScript: currentScript,
                     respond: { messages in
-                        try await ScriptEditorAIPrompts.respond(client: client, messages: messages)
+                        // Each assistant turn in the conversation is one finished draft.
+                        let draft = messages.filter { $0.role == "assistant" }.count + 1
+                        await MainActor.run {
+                            liveProgress = LiveProgress(draft: draft, reasoningCharacters: 0, content: "")
+                        }
+                        return try await ScriptEditorAIPrompts.respond(client: client, messages: messages) { update in
+                            await MainActor.run {
+                                liveProgress = LiveProgress(
+                                    draft: draft,
+                                    reasoningCharacters: update.reasoningCharacters,
+                                    content: update.content
+                                )
+                            }
+                        }
                     },
                     progress: { event in
                         await MainActor.run { record(event) }
@@ -474,6 +550,7 @@ struct ScriptEditorAIView: View {
         activeRequestTask?.cancel()
         activeRequestTask = nil
         isProcessing = false
+        liveProgress = nil
         isPromptFocused = true
         speechCapture.stop()
         if appendStoppedMessage {
@@ -483,6 +560,7 @@ struct ScriptEditorAIView: View {
 
     private func finishProcessing() {
         isProcessing = false
+        liveProgress = nil
         activeRequestTask = nil
         isPromptFocused = true
     }
@@ -589,19 +667,35 @@ enum ScriptEditorAIPrompts {
     }
 
     /// Send the conversation to the configured model. Uses multi-turn chat
-    /// so fix requests keep the earlier drafts in context; providers whose
-    /// chat endpoint fails fall back to a single flattened prompt.
-    static func respond(client: any HypeAIClient, messages: [OllamaMessage]) async throws -> String {
+    /// so fix requests keep the earlier drafts in context. OpenAI-compatible
+    /// providers (Ollama included) stream, reporting live progress; if
+    /// streaming fails the request is retried once without it, and a
+    /// provider whose chat endpoint fails falls back to a single flattened
+    /// prompt. An empty reply is returned as is — re-asking would double the
+    /// wait for nothing.
+    static func respond(
+        client: any HypeAIClient,
+        messages: [OllamaMessage],
+        progress: @escaping @Sendable (OpenAIChatCompletionsClient.CompletionProgress) async -> Void = { _ in }
+    ) async throws -> String {
+        if let streaming = client as? OpenAIChatCompletionsClient {
+            do {
+                return try await streaming.streamCompletion(messages: messages, progress: progress)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if Task.isCancelled { throw CancellationError() }
+                if Self.isTimeout(error) { throw error }
+            }
+        }
         do {
             let response = try await client.chat(messages: messages, tools: [], format: nil)
-            let content = response.message.content ?? ""
-            if !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return content
-            }
+            return response.message.content ?? ""
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
+            if Self.isTimeout(error) { throw error }
         }
         let system = messages.first(where: { $0.role == "system" })?.content
         return try await client.generate(
@@ -609,6 +703,10 @@ enum ScriptEditorAIPrompts {
             model: nil,
             system: system
         )
+    }
+
+    static func isTimeout(_ error: Error) -> Bool {
+        (error as? URLError)?.code == .timedOut
     }
 
     static func flattenedPrompt(_ messages: [OllamaMessage]) -> String {

@@ -41,6 +41,22 @@ struct HypeTalkTextView: NSViewRepresentable {
     var showsInlineDiagnostics: Bool = false
     /// Imperative bridge (undoable edits, go-to-line, find, caret status).
     var controller: ScriptEditorController? = nil
+    /// A library snippet was dropped on the editor: (snippet id, index).
+    var onSnippetDrop: ((String, Int) -> Void)? = nil
+    /// Extra words offered by completion (Esc).
+    var completionVocabulary: [String] = []
+
+    /// SF Mono at the theme's size — the system code font.
+    static func editorFont(size: Double) -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
+    }
+
+    /// A little extra leading makes dense scripts easier to scan.
+    static let paragraphStyle: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = 2
+        return style
+    }()
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSScrollView()
@@ -70,11 +86,16 @@ struct HypeTalkTextView: NSViewRepresentable {
         let fg = scriptTheme.foreground.nsColor
         textView.backgroundColor = bg
         textView.insertionPointColor = fg
-        let font = NSFont(name: "Menlo", size: CGFloat(scriptTheme.fontSize))
-            ?? NSFont.monospacedSystemFont(ofSize: CGFloat(scriptTheme.fontSize), weight: .regular)
+        let font = Self.editorFont(size: scriptTheme.fontSize)
         textView.font = font
         textView.textColor = fg
-        textView.typingAttributes = [.font: font, .foregroundColor: fg]
+        textView.defaultParagraphStyle = Self.paragraphStyle
+        textView.typingAttributes = [.font: font, .foregroundColor: fg, .paragraphStyle: Self.paragraphStyle]
+        textView.completionVocabulary = completionVocabulary
+        textView.registerSnippetDrops()
+        textView.onSnippetDrop = { [weak coordinator = context.coordinator] id, index in
+            coordinator?.parent.onSnippetDrop?(id, index)
+        }
         textView.delegate = context.coordinator
         textView.setAccessibilityElement(true)
         textView.setAccessibilityRole(.textArea)
@@ -142,10 +163,11 @@ struct HypeTalkTextView: NSViewRepresentable {
         if textView.backgroundColor != bg { textView.backgroundColor = bg }
         if textView.textColor != fg { textView.textColor = fg }
         textView.insertionPointColor = fg
-        if let font = NSFont(name: "Menlo", size: CGFloat(scriptTheme.fontSize))
-                  ?? .none {
-            if textView.font != font { textView.font = font }
-            textView.typingAttributes = [.font: font, .foregroundColor: fg]
+        let font = Self.editorFont(size: scriptTheme.fontSize)
+        if textView.font != font { textView.font = font }
+        textView.typingAttributes = [.font: font, .foregroundColor: fg, .paragraphStyle: Self.paragraphStyle]
+        if textView.completionVocabulary.count != completionVocabulary.count {
+            textView.completionVocabulary = completionVocabulary
         }
 
         // Re-tokenize and re-color. NSTextStorage edits are batched
@@ -429,7 +451,10 @@ struct HypeTalkTextView: NSViewRepresentable {
             let source = textView.string
             let nsSource = source as NSString
             let fullRange = NSRange(location: 0, length: nsSource.length)
-            guard fullRange.length > 0 else { return }
+            guard fullRange.length > 0 else {
+                (textView as? HypeTalkCodeTextView)?.placeholderRanges = []
+                return
+            }
 
             let tokens = highlighter.highlight(source)
             highlightedText = source
@@ -459,7 +484,19 @@ struct HypeTalkTextView: NSViewRepresentable {
                 let color = Self.color(for: token.category, theme: scriptTheme).nsColor
                 storage.addAttribute(.foregroundColor, value: color, range: nsRange)
             }
+            storage.addAttribute(.paragraphStyle, value: HypeTalkTextView.paragraphStyle, range: fullRange)
+
+            // Snippet placeholders: label in the base color, delimiters
+            // faded so the token reads as one pill (drawn by the view).
+            let placeholders = HypeTalkPlaceholder.matches(in: source)
+            let faded = baseFG.withAlphaComponent(0.3)
+            for match in placeholders {
+                storage.addAttribute(.foregroundColor, value: baseFG, range: match.range)
+                storage.addAttribute(.foregroundColor, value: faded, range: NSRange(location: match.range.location, length: 2))
+                storage.addAttribute(.foregroundColor, value: faded, range: NSRange(location: NSMaxRange(match.range) - 2, length: 2))
+            }
             storage.endEditing()
+            (textView as? HypeTalkCodeTextView)?.placeholderRanges = placeholders.map(\.range)
         }
 
         /// Map a `HypeTalkHighlighter.TokenCategory` to a `ColorRef`
@@ -508,42 +545,78 @@ struct HypeTalkTextView: NSViewRepresentable {
             let line = ScriptEditorText.lineIndex(containing: tv.selectedRange().location, lineStarts: tv.lineStarts) + 1
             ruler?.currentLine = line
             tv.needsDisplay = true
+            updateBlockMatch(in: tv, line: line - 1)
             parent.controller?.refreshCaret()
             guard !isUpdating else { return }
             parent.selectedRange = tv.selectedRange()
         }
 
         private var isInsertingText = false
+        private var structureText: String?
+        private var structure: HypeTalkBlockStructure?
+
+        /// Outline the keywords of the block the caret is on (`repeat` …
+        /// `end repeat`, `if` … `else` … `end if`, `on x` … `end x`).
+        func updateBlockMatch(in tv: HypeTalkCodeTextView, line: Int) {
+            guard tv.selectedRange().length == 0 else {
+                tv.matchedKeywordRanges = []
+                return
+            }
+            if structureText != tv.string {
+                structureText = tv.string
+                structure = HypeTalkBlockStructure(text: tv.string)
+            }
+            guard let structure, let block = structure.block(touching: line), let close = block.closeLine else {
+                tv.matchedKeywordRanges = []
+                return
+            }
+            let ns = tv.string as NSString
+            let starts = tv.lineStarts
+            tv.matchedKeywordRanges = ([block.openLine] + block.middleLines + [close]).compactMap { index in
+                guard let range = ScriptEditorText.trimmedContentRange(ofLine: index + 1, in: ns, lineStarts: starts) else { return nil }
+                let text = ns.substring(with: range)
+                let words = text.split(separator: " ", maxSplits: 2, omittingEmptySubsequences: true)
+                guard let first = words.first else { return nil }
+                var length = first.utf16.count
+                if first.lowercased() == "end", words.count > 1 {
+                    length = (text as NSString).range(of: String(words[1])).location + words[1].utf16.count
+                }
+                return NSRange(location: range.location, length: length)
+            }
+        }
+
+        /// Clicking inside a placeholder selects the whole token, so typing
+        /// replaces it.
+        func textView(_ textView: NSTextView, willChangeSelectionFromCharacterRange oldSelectedCharRange: NSRange, toCharacterRange newSelectedCharRange: NSRange) -> NSRange {
+            guard newSelectedCharRange.length == 0, !isInsertingText,
+                  let match = HypeTalkPlaceholder.containing(newSelectedCharRange.location, in: textView.string) else {
+                return newSelectedCharRange
+            }
+            return match.range
+        }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString text: String?) -> Bool {
             guard let text = text else { return true }
             // Prevent recursion — insertText triggers shouldChangeTextIn again
             guard !isInsertingText else { return true }
 
-            // Tab → 2 spaces
+            // Tab → next placeholder, else 2 spaces
+            if text == "\t", range.length == 0 || HypeTalkPlaceholder.matches(in: textView.string).contains(where: { $0.range == range }),
+               (textView as? HypeTalkCodeTextView)?.selectPlaceholder(forward: true) == true {
+                return false
+            }
             if text == "\t" {
                 isInsertingText = true
                 textView.insertText("  ", replacementRange: range)
                 isInsertingText = false
                 return false
             }
-            // Return → auto-indent
-            if text == "\n" {
-                let source = textView.string
-                let nsString = source as NSString
-                guard range.location <= nsString.length else { return true }
-                let lineRange = nsString.lineRange(for: NSRange(location: range.location, length: 0))
-                let currentLine = nsString.substring(with: lineRange).trimmingCharacters(in: .newlines)
-                var indent = ""
-                for ch in currentLine {
-                    if ch == " " { indent += " " } else { break }
-                }
-                let trimmed = currentLine.trimmingCharacters(in: .whitespaces).lowercased()
-                if trimmed.hasPrefix("on ") || trimmed.hasPrefix("repeat") || trimmed.hasPrefix("function ") || trimmed == "else" || (trimmed.hasPrefix("if ") && trimmed.hasSuffix("then")) {
-                    indent += "  "
-                }
+            // Return → auto-indent; snap `end`/`else` lines back to their
+            // block's indent; close a block the user just opened.
+            if text == "\n", let result = HypeTalkReturnKey.result(in: textView.string, selection: range) {
                 isInsertingText = true
-                textView.insertText("\n" + indent, replacementRange: range)
+                textView.insertText(result.replacement, replacementRange: result.range)
+                textView.setSelectedRange(result.selection)
                 isInsertingText = false
                 return false
             }

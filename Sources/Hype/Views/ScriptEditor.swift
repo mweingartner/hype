@@ -51,250 +51,6 @@ func scriptEditorDisplayedScriptText(storedScript: String) -> String {
     storedScript
 }
 
-// MARK: - Script Command Templates
-
-/// A template snippet for the command palette sidebar.
-struct ScriptTemplate: Identifiable {
-    let id = UUID()
-    let name: String
-    let category: String
-    let code: String
-}
-
-/// All available script templates grouped by category.
-private let scriptTemplates: [ScriptTemplate] = [
-    // Event Handlers
-    ScriptTemplate(name: "on mouseUp", category: "Events",
-        code: "on mouseUp\n  \nend mouseUp"),
-    ScriptTemplate(name: "on mouseDown", category: "Events",
-        code: "on mouseDown\n  \nend mouseDown"),
-    ScriptTemplate(name: "on mouseEnter", category: "Events",
-        code: "on mouseEnter\n  \nend mouseEnter"),
-    ScriptTemplate(name: "on mouseLeave", category: "Events",
-        code: "on mouseLeave\n  \nend mouseLeave"),
-    ScriptTemplate(name: "on mouseWithin", category: "Events",
-        code: "on mouseWithin\n  -- the mouseLoc returns \"x,y\"\n  put the mouseLoc into pos\nend mouseWithin"),
-    ScriptTemplate(name: "on openCard", category: "Events",
-        code: "on openCard\n  \nend openCard"),
-    ScriptTemplate(name: "on closeCard", category: "Events",
-        code: "on closeCard\n  \nend closeCard"),
-    ScriptTemplate(name: "on openField", category: "Events",
-        code: "on openField\n  \nend openField"),
-    ScriptTemplate(name: "on closeField", category: "Events",
-        code: "on closeField\n  \nend closeField"),
-    ScriptTemplate(name: "on enterKey", category: "Events",
-        code: "on enterKey\n  \nend enterKey"),
-    ScriptTemplate(name: "on chartChange", category: "Events",
-        code: "on chartChange dataSetName\n  put it into changedPointName\n  -- it is the data point name; dataSetName is the series that changed\n  pass chartChange\nend chartChange"),
-    ScriptTemplate(name: "on idle", category: "Events",
-        code: "on idle\n  \nend idle"),
-
-    // Navigation
-    ScriptTemplate(name: "go next", category: "Navigation",
-        code: "go next"),
-    ScriptTemplate(name: "go previous", category: "Navigation",
-        code: "go previous"),
-    ScriptTemplate(name: "go back", category: "Navigation",
-        code: "go back"),
-    ScriptTemplate(name: "go first", category: "Navigation",
-        code: "go first"),
-    ScriptTemplate(name: "go last", category: "Navigation",
-        code: "go last"),
-    ScriptTemplate(name: "go to card", category: "Navigation",
-        code: "go to card \"Card Name\""),
-    ScriptTemplate(name: "show all cards", category: "Navigation",
-        code: "show all cards"),
-    ScriptTemplate(name: "create card", category: "Navigation",
-        code: "create a new card"),
-    ScriptTemplate(name: "create card (bg)", category: "Navigation",
-        code: "create a new card with background \"Background 1\""),
-
-    // Variables & Data
-    ScriptTemplate(name: "put into variable", category: "Variables",
-        code: "put \"value\" into myVar"),
-    ScriptTemplate(name: "put into field", category: "Variables",
-        code: "put \"Hello\" into field \"Name\""),
-    ScriptTemplate(name: "get field value", category: "Variables",
-        code: "get field \"Name\""),
-    ScriptTemplate(name: "add to variable", category: "Variables",
-        code: "add 1 to counter"),
-    ScriptTemplate(name: "subtract from", category: "Variables",
-        code: "subtract 1 from counter"),
-    ScriptTemplate(name: "multiply by", category: "Variables",
-        code: "multiply price by 1.08"),
-    ScriptTemplate(name: "divide by", category: "Variables",
-        code: "divide total by count"),
-    ScriptTemplate(name: "global variable", category: "Variables",
-        code: "global gMyGlobal"),
-
-    // Control Flow
-    ScriptTemplate(name: "if / then / else", category: "Control",
-        code: "if condition then\n  \nelse\n  \nend if"),
-    ScriptTemplate(name: "repeat N times", category: "Control",
-        code: "repeat 10\n  \nend repeat"),
-    ScriptTemplate(name: "repeat with counter", category: "Control",
-        code: "repeat with i = 1 to 10\n  \nend repeat"),
-    ScriptTemplate(name: "repeat while", category: "Control",
-        code: "repeat while condition\n  \nend repeat"),
-    ScriptTemplate(name: "exit repeat", category: "Control",
-        code: "exit repeat"),
-    ScriptTemplate(name: "next repeat", category: "Control",
-        code: "next repeat"),
-
-    // Dialogs
-    ScriptTemplate(name: "answer (alert)", category: "Dialogs",
-        code: "answer \"Hello, World!\""),
-    ScriptTemplate(name: "ask (input dialog)", category: "Dialogs",
-        code: "ask \"What is your name?\""),
-
-    // Speech
-    ScriptTemplate(name: "say text", category: "Speech",
-        code: "say \"this is a test of the speech support in Hype!\""),
-    ScriptTemplate(name: "activate listener", category: "Speech",
-        code: "set activateListener to true"),
-    ScriptTemplate(name: "deactivate listener", category: "Speech",
-        code: "set activateListener to false"),
-    ScriptTemplate(name: "on listen", category: "Speech",
-        code: "on listen spokenText\n  put spokenText into field \"lastSpeech\"\n  pass listen\nend listen"),
-
-    // Object Commands
-    ScriptTemplate(name: "set property", category: "Objects",
-        code: "set the name of button 1 to \"New Name\""),
-    ScriptTemplate(name: "set style", category: "Objects",
-        code: "set the style of button \"btn\" to \"default\""),
-    ScriptTemplate(name: "set url of webpage", category: "Objects",
-        code: "set the url of webpage \"web\" to \"https://example.com\""),
-    ScriptTemplate(name: "hide part", category: "Objects",
-        code: "hide field \"secret\""),
-    ScriptTemplate(name: "show part", category: "Objects",
-        code: "show field \"secret\""),
-    ScriptTemplate(name: "delete part", category: "Objects",
-        code: "delete button \"old\""),
-    ScriptTemplate(name: "mark card", category: "Objects",
-        code: "mark this card"),
-
-    // Commands
-    ScriptTemplate(name: "beep", category: "Commands",
-        code: "beep"),
-    ScriptTemplate(name: "wait seconds", category: "Commands",
-        code: "wait 2"),
-    ScriptTemplate(name: "visual effect", category: "Commands",
-        code: "visual effect dissolve"),
-    ScriptTemplate(name: "pass message", category: "Commands",
-        code: "pass mouseUp"),
-    ScriptTemplate(name: "send message", category: "Commands",
-        code: "send \"mouseUp\" to button \"other\""),
-    ScriptTemplate(name: "do expression", category: "Commands",
-        code: "do field \"script\""),
-
-    // Functions
-    ScriptTemplate(name: "custom function", category: "Functions",
-        code: "function myFunction param1\n  return param1 & \" processed\"\nend myFunction"),
-    ScriptTemplate(name: "length()", category: "Functions",
-        code: "length(\"hello\")"),
-    ScriptTemplate(name: "offset()", category: "Functions",
-        code: "offset(\"needle\", \"haystack\")"),
-    ScriptTemplate(name: "random()", category: "Functions",
-        code: "random(100)"),
-    ScriptTemplate(name: "sqrt()", category: "Functions",
-        code: "sqrt(16)"),
-    ScriptTemplate(name: "the number of", category: "Functions",
-        code: "the number of cards"),
-
-    // Operators
-    ScriptTemplate(name: "is in", category: "Operators",
-        code: "\"abc\" is in \"xabcx\""),
-    ScriptTemplate(name: "is a number", category: "Operators",
-        code: "x is a number"),
-    ScriptTemplate(name: "there is a", category: "Operators",
-        code: "there is a button \"OK\""),
-    ScriptTemplate(name: "contains", category: "Operators",
-        code: "field \"data\" contains \"search\""),
-
-    // AI
-    ScriptTemplate(name: "ask AI", category: "AI",
-        code: "ask ai \"Summarize the current scene and suggest one improvement\"\nput it into field \"output\""),
-    ScriptTemplate(name: "ask AI with model", category: "AI",
-        code: "ask ai \"Write a title screen tagline\" with model \"llama3.2\"\nput it into field \"output\""),
-    ScriptTemplate(name: "ollama()", category: "AI",
-        code: "put ollama(\"Write one line of dialog for the shopkeeper\") into field \"output\""),
-    ScriptTemplate(name: "ollama(model,prompt)", category: "AI",
-        code: "put ollama(\"llama3.2\", \"Generate a short quest hook\") into field \"output\""),
-    ScriptTemplate(name: "the aiModel", category: "AI",
-        code: "put the aiModel into field \"output\""),
-    ScriptTemplate(name: "the aiModels", category: "AI",
-        code: "put the aiModels into field \"output\""),
-    ScriptTemplate(name: "await ollama()", category: "AI",
-        code: "put await ollama(\"Summarize the current card\") into field \"output\""),
-    ScriptTemplate(name: "ask AI callback", category: "AI",
-        code: "on mouseUp\n  ask ai \"Write a short mission briefing\" with message \"aiFinished\"\nend mouseUp\n\non aiFinished requestId, eventName\n  if eventName is \"completed\" then\n    put the body of request requestId into field \"output\"\n  end if\nend aiFinished"),
-
-    // SpriteKit Events
-    ScriptTemplate(name: "on sceneDidLoad", category: "SpriteKit",
-        code: "on sceneDidLoad\n  \nend sceneDidLoad"),
-    ScriptTemplate(name: "on openScene", category: "SpriteKit",
-        code: "on openScene\n  \nend openScene"),
-    ScriptTemplate(name: "on closeScene", category: "SpriteKit",
-        code: "on closeScene\n  \nend closeScene"),
-    ScriptTemplate(name: "on frameUpdate", category: "SpriteKit",
-        code: "on frameUpdate\n  -- Called every frame\n  -- Use sparingly!\nend frameUpdate"),
-    ScriptTemplate(name: "on beginContact", category: "SpriteKit",
-        code: "on beginContact\n  -- Physics contact started\nend beginContact"),
-    ScriptTemplate(name: "on endContact", category: "SpriteKit",
-        code: "on endContact\n  -- Physics contact ended\nend endContact"),
-    ScriptTemplate(name: "on actionFinished", category: "SpriteKit",
-        code: "on actionFinished\n  -- Action completed\nend actionFinished"),
-    ScriptTemplate(name: "on keyDown", category: "SpriteKit",
-        code: "on keyDown\n  -- Arrow keys arrive as \"up\", \"down\", \"left\", \"right\"\nend keyDown"),
-    ScriptTemplate(name: "on keyUp", category: "SpriteKit",
-        code: "on keyUp\n  -- the key is the released key name\nend keyUp"),
-
-    // SpriteKit Commands
-    ScriptTemplate(name: "create sprite", category: "SpriteKit",
-        code: "create sprite \"name\" with asset \"assetName\""),
-    ScriptTemplate(name: "create scene", category: "SpriteKit",
-        code: "create scene \"name\" in spritearea \"areaName\" with size 400,300"),
-    ScriptTemplate(name: "create spritearea", category: "SpriteKit",
-        code: "create spritearea \"name\" at rect 20,20,760,560"),
-    ScriptTemplate(name: "HTTP request", category: "Networking",
-        code: "put request \"http://localhost:8080/health\" into reqId\nput the body of request reqId into field \"output\""),
-    ScriptTemplate(name: "HTTP request callback", category: "Networking",
-        code: "on mouseUp\n  request \"http://localhost:8080/score\" with message \"requestFinished\"\nend mouseUp\n\non requestFinished requestId, eventName\n  if eventName is \"completed\" then\n    put the body of request requestId into field \"output\"\n  else\n    put the error of request requestId into field \"output\"\n  end if\nend requestFinished"),
-    ScriptTemplate(name: "HTTP listener", category: "Networking",
-        code: "on openStack\n  listen for http on port 8080 host \"127.0.0.1\" with message \"networkRequest\"\nend openStack\n\non networkRequest requestId, eventName\n  if eventName is \"request\" then\n    reply to request requestId with status 200 body \"hello from Hype\"\n  end if\nend networkRequest"),
-    ScriptTemplate(name: "TCP connect", category: "Networking",
-        code: "on mouseUp\n  connect to host \"127.0.0.1\" on port 9000 with message \"socketEvent\"\nend mouseUp\n\non socketEvent connectionId, eventName\n  if eventName is \"connected\" then\n    send \"ping\" to connection connectionId\n  end if\nend socketEvent"),
-    ScriptTemplate(name: "set sprite property", category: "SpriteKit",
-        code: "set the loc of sprite \"name\" to \"200,200\""),
-    ScriptTemplate(name: "set sprite text", category: "SpriteKit",
-        code: "set the text of sprite \"label1\" to \"Score: 100\""),
-    ScriptTemplate(name: "set sprite color", category: "SpriteKit",
-        code: "set the fillColor of sprite \"shape1\" to \"#FF0000\""),
-    ScriptTemplate(name: "set sprite alpha", category: "SpriteKit",
-        code: "set the alpha of sprite \"player\" to 0.5"),
-    ScriptTemplate(name: "set sprite rotation", category: "SpriteKit",
-        code: "set the rotation of sprite \"player\" to 45"),
-    ScriptTemplate(name: "set sprite hidden", category: "SpriteKit",
-        code: "set the hidden of sprite \"enemy\" to true"),
-    ScriptTemplate(name: "set sprite size", category: "SpriteKit",
-        code: "set the width of sprite \"player\" to 64"),
-    ScriptTemplate(name: "remove sprite", category: "SpriteKit",
-        code: "remove sprite \"name\""),
-    ScriptTemplate(name: "pause scene", category: "SpriteKit",
-        code: "pause scene \"main\""),
-    ScriptTemplate(name: "resume scene", category: "SpriteKit",
-        code: "resume scene \"main\""),
-]
-
-/// Grouped categories in display order.
-private let categoryOrder = ["Events", "SpriteKit", "Navigation", "Variables", "Control", "Dialogs", "Speech", "Objects", "Commands", "Functions", "Operators", "AI"]
-
-func scriptEditorTemplateNames(for category: String) -> [String] {
-    scriptTemplates
-        .filter { $0.category == category }
-        .map(\.name)
-}
-
 // MARK: - Script Editor View
 
 struct ScriptEditor: View {
@@ -325,7 +81,10 @@ struct ScriptEditor: View {
     /// Runtime error banner text (from a script failure that opened this
     /// editor). Syntax problems use `diagnostics` instead.
     @State private var errorMessage: String?
-    @State private var selectedCategory: String = "Events"
+    @AppStorage("scriptEditor.showLibrary") private var showLibrary = true
+    @AppStorage("scriptEditor.showAI") private var showAI = true
+    /// Bumped to focus the library's search field (⇧⌘L).
+    @State private var libraryFocusRequest = 0
     /// The 1-based line number currently highlighted as a runtime error.
     /// Cleared when the user edits the script.
     @State private var errorHighlightLine: Int? = nil
@@ -340,8 +99,11 @@ struct ScriptEditor: View {
     @State private var showProblems = false
     @State private var hasLiveResult = false
     @State private var liveCheckTask: Task<Void, Never>?
-    /// Transient confirmation ("No syntax errors") shown after a check.
+    /// Transient status-bar message ("No syntax errors", where a snippet
+    /// went) with its symbol and tint.
     @State private var checkFlash: String?
+    @State private var flashSymbol = "checkmark.circle.fill"
+    @State private var flashTint: Color = .green
     @State private var flashTask: Task<Void, Never>?
     @State private var showGoToLine = false
     @State private var goToLineText = ""
@@ -362,9 +124,15 @@ struct ScriptEditor: View {
 
     var body: some View {
         HSplitView {
-            // Left: Command palette
-            commandPalette
-                .frame(minWidth: 150, idealWidth: 180, maxWidth: 240)
+            // Left: snippet library (search, suggestions, preview, drag).
+            if showLibrary {
+                ScriptLibraryView(
+                    targetKind: targetKind,
+                    onInsert: { insertLibrarySnippet($0) },
+                    focusRequest: libraryFocusRequest
+                )
+                .frame(minWidth: 210, idealWidth: 250, maxWidth: 380)
+            }
 
             // Center: Code editor
             VStack(spacing: 0) {
@@ -382,7 +150,12 @@ struct ScriptEditor: View {
                     scriptTheme: hypeTheme.scriptTheme,
                     diagnostics: diagnostics,
                     showsInlineDiagnostics: showsInlineDiagnostics,
-                    controller: editorController
+                    controller: editorController,
+                    onSnippetDrop: { id, index in
+                        guard let snippet = HypeTalkSnippetCatalog.snippet(id: id) else { return }
+                        insertLibrarySnippet(snippet, at: NSRange(location: index, length: 0))
+                    },
+                    completionVocabulary: completionVocabulary
                 )
                 .frame(minHeight: 200)
 
@@ -416,17 +189,19 @@ struct ScriptEditor: View {
             }
             .frame(minWidth: 360)
 
-            ScriptEditorAIView(
-                document: $document,
-                scriptText: $scriptText,
-                selectedRange: $selectedRange,
-                target: resolvedTarget,
-                onApplyScript: { script, verified in applyAIScript(script, verified: verified) },
-                onInsertSnippet: { snippet in insertSnippet(snippet) },
-                queuedPrompt: $queuedAIPrompt
-            )
-            .frame(minWidth: 240, idealWidth: 300, maxWidth: 480)
-            .accessibilityIdentifier(HypeAccessibilityID.scriptEditorAI)
+            if showAI {
+                ScriptEditorAIView(
+                    document: $document,
+                    scriptText: $scriptText,
+                    selectedRange: $selectedRange,
+                    target: resolvedTarget,
+                    onApplyScript: { script, verified in applyAIScript(script, verified: verified) },
+                    onInsertSnippet: { snippet in insertSnippet(snippet) },
+                    queuedPrompt: $queuedAIPrompt
+                )
+                .frame(minWidth: 260, idealWidth: 320, maxWidth: 520)
+                .accessibilityIdentifier(HypeAccessibilityID.scriptEditorAI)
+            }
         }
         .onAppear {
             loadScript()
@@ -497,98 +272,136 @@ struct ScriptEditor: View {
     // MARK: - Toolbar
 
     private var editorToolbar: some View {
-        HStack(spacing: 6) {
-            handlersMenu
+        HStack(spacing: 8) {
+            panelToggle(
+                isOn: $showLibrary,
+                symbol: "sidebar.left",
+                help: "Show or Hide the Snippet Library (⌃⌘L)",
+                id: "script.toggleLibrary"
+            )
+            .keyboardShortcut("l", modifiers: [.command, .control])
+
+            // Hidden button: ⇧⌘L opens the library and focuses its search.
+            Button("") {
+                showLibrary = true
+                libraryFocusRequest += 1
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .accessibilityHidden(true)
+
+            jumpBar
 
             Spacer(minLength: 4)
 
             // Wide editor columns show text labels; narrow ones collapse
-            // Comment and Format to icons so "Check Syntax" is never
-            // truncated.
+            // to icons so nothing is ever truncated.
             ViewThatFits(in: .horizontal) {
                 toolbarButtons(compact: false)
                 toolbarButtons(compact: true)
             }
             .controlSize(.small)
+
+            panelToggle(
+                isOn: $showAI,
+                symbol: "sidebar.right",
+                help: "Show or Hide Script AI (⌥⌘0)",
+                id: "script.toggleAI"
+            )
+            .keyboardShortcut("0", modifiers: [.command, .option])
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .frame(height: 34)
         .background(hypeTheme.toolbarBackground.swiftUIColor)
+        .overlay(Rectangle().frame(height: 1).foregroundColor(Color.primary.opacity(0.08)), alignment: .bottom)
         .environment(\.colorScheme, hypeTheme.toolbarColorScheme)
     }
 
+    private func panelToggle(isOn: Binding<Bool>, symbol: String, help: String, id: String) -> some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.15)) { isOn.wrappedValue.toggle() }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 13))
+                .foregroundColor(isOn.wrappedValue ? .accentColor : .secondary)
+                .frame(width: 24, height: 22)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help.components(separatedBy: " (").first ?? help)
+        .accessibilityValue(isOn.wrappedValue ? "shown" : "hidden")
+        .accessibilityIdentifier(HypeAccessibilityID.toolbar(id))
+    }
+
+    private func toolbarIcon(_ symbol: String, help: String, label: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 12))
+                .frame(width: 22, height: 20)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(help)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(HypeAccessibilityID.toolbar(id))
+    }
+
     private func toolbarButtons(compact: Bool) -> some View {
-        HStack(spacing: 6) {
-                Button { editorController.showFind() } label: {
-                    Image(systemName: "magnifyingglass")
-                }
-                .help("Find and Replace (⌘F)")
-                .accessibilityLabel("Find")
-                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.find"))
+        HStack(spacing: 2) {
+            toolbarIcon("magnifyingglass", help: "Find and Replace (⌘F)", label: "Find", id: "script.find") {
+                editorController.showFind()
+            }
+            toolbarIcon("arrow.right.to.line", help: "Go to Line… (⌘L)", label: "Go to Line", id: "script.goToLine") {
+                showGoToLine = true
+            }
+            .keyboardShortcut("l", modifiers: .command)
+            .popover(isPresented: $showGoToLine, arrowEdge: .bottom) { goToLinePopover }
 
-                Button { showGoToLine = true } label: {
-                    Image(systemName: "arrow.right.to.line")
-                }
-                .keyboardShortcut("l", modifiers: .command)
-                .help("Go to Line… (⌘L)")
-                .accessibilityLabel("Go to Line")
-                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.goToLine"))
-                .popover(isPresented: $showGoToLine, arrowEdge: .bottom) { goToLinePopover }
+            Divider().frame(height: 16).padding(.horizontal, 4)
 
-                Button { shiftIndent(right: false) } label: {
-                    Image(systemName: "decrease.indent")
-                }
-                .keyboardShortcut("[", modifiers: .command)
-                .help("Shift Left (⌘[)")
-                .accessibilityLabel("Shift Left")
-                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.outdent"))
+            toolbarIcon("decrease.indent", help: "Shift Left (⌘[)", label: "Shift Left", id: "script.outdent") {
+                shiftIndent(right: false)
+            }
+            .keyboardShortcut("[", modifiers: .command)
+            toolbarIcon("increase.indent", help: "Shift Right (⌘])", label: "Shift Right", id: "script.indent") {
+                shiftIndent(right: true)
+            }
+            .keyboardShortcut("]", modifiers: .command)
+            toolbarIcon("text.badge.minus", help: "Comment or Uncomment Selected Lines (⌘/)", label: "Comment", id: "script.comment") {
+                toggleComment()
+            }
+            .keyboardShortcut("/", modifiers: .command)
+            toolbarIcon("text.alignleft", help: "Re-indent the Script (⌃I)", label: "Format", id: "script.format") {
+                reformatScript()
+            }
+            .keyboardShortcut("i", modifiers: .control)
 
-                Button { shiftIndent(right: true) } label: {
-                    Image(systemName: "increase.indent")
-                }
-                .keyboardShortcut("]", modifiers: .command)
-                .help("Shift Right (⌘])")
-                .accessibilityLabel("Shift Right")
-                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.indent"))
+            Divider().frame(height: 16).padding(.horizontal, 4)
 
-                Button { toggleComment() } label: {
-                    if compact {
-                        Text("--").font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    } else {
-                        Text("Comment")
-                    }
-                }
-                    .keyboardShortcut("/", modifiers: .command)
-                    .accessibilityLabel("Comment")
-                    .help("Comment or Uncomment Selected Lines (⌘/)")
-                    .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.comment"))
-
-                Button { reformatScript() } label: {
-                    if compact {
-                        Image(systemName: "text.alignleft")
-                    } else {
-                        Text("Format")
-                    }
-                }
-                    .keyboardShortcut("i", modifiers: .control)
-                    .accessibilityLabel("Format")
-                    .help("Re-indent the Script (⌃I)")
-                    .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.format"))
-
-                Button { checkSyntax() } label: {
+            Button { checkSyntax() } label: {
+                if compact {
+                    Image(systemName: "checkmark.seal")
+                } else {
                     Label("Check Syntax", systemImage: "checkmark.seal")
                 }
-                .keyboardShortcut("k", modifiers: .command)
-                .help("Check Syntax with the HypeTalk Interpreter (⌘K)")
-                .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.checkSyntax"))
-                    }
+            }
+            .buttonStyle(.bordered)
+            .keyboardShortcut("k", modifiers: .command)
+            .help("Check Syntax with the HypeTalk Interpreter (⌘K)")
+            .accessibilityLabel("Check Syntax")
+            .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.checkSyntax"))
+        }
         .fixedSize()
     }
 
-    private var handlersMenu: some View {
+    /// Xcode-style jump bar: the object being scripted › the handler at
+    /// the caret. Click it to jump to any handler.
+    private var jumpBar: some View {
         Menu {
             if handlerEntries.isEmpty {
-                Text("No handlers")
+                Text("No handlers yet — add one from the Library")
             } else {
                 ForEach(handlerEntries) { entry in
                     Button("\(entry.keyword) \(entry.name)  —  line \(entry.line)") {
@@ -597,22 +410,90 @@ struct ScriptEditor: View {
                 }
             }
         } label: {
-            Label(currentHandlerTitle, systemImage: "list.bullet.indent")
-                .font(.system(size: 12, weight: .semibold))
+            // macOS menu labels render a single Text (plus an icon), so
+            // the breadcrumb is one concatenated Text.
+            Label {
+                Text(targetTitle).foregroundColor(.secondary)
+                    + Text("  ›  ").foregroundColor(.secondary)
+                    + Text(currentHandlerTitle).fontWeight(.semibold)
+            } icon: {
+                Image(systemName: targetSymbol)
+            }
+            .font(.system(size: 12))
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
         .fixedSize()
         .help("Jump to a handler")
+        .accessibilityLabel("Jump to a handler. Current: \(currentHandlerTitle)")
         .accessibilityIdentifier(HypeAccessibilityID.toolbar("script.handlers"))
     }
 
-    /// Name of the handler containing the caret, for the jump menu label.
+    /// Name of the handler containing the caret, for the jump bar.
     private var currentHandlerTitle: String {
         let caret = editorController.caretLine
         guard let entry = handlerEntries.last(where: { $0.line <= caret }) else {
-            return handlerEntries.isEmpty ? "Script Editor" : "Handlers"
+            return handlerEntries.isEmpty ? "No handlers" : "Handlers"
         }
         return "\(entry.keyword) \(entry.name)"
+    }
+
+    private var targetTitle: String {
+        guard let target = resolvedTarget else { return "Script" }
+        switch target {
+        case .part(let id):
+            guard let part = document.document.parts.first(where: { $0.id == id }) else { return "Part" }
+            let name = part.name.isEmpty ? "" : " “\(part.name)”"
+            return part.partType.rawValue.capitalized + name
+        case .card(let id):
+            return "Card “\(document.document.cards.first(where: { $0.id == id })?.name ?? "")”"
+        case .background(let id):
+            return "Background “\(document.document.backgrounds.first(where: { $0.id == id })?.name ?? "")”"
+        case .scene: return "Sprite Scene"
+        case .node: return "Sprite Node"
+        case .stack: return "Stack “\(document.document.stack.name)”"
+        case .hype: return "Hype"
+        }
+    }
+
+    private var targetSymbol: String {
+        switch targetKind {
+        case .button: return "button.programmable"
+        case .field: return "character.textbox"
+        case .card: return "rectangle.portrait"
+        case .background: return "rectangle.stack"
+        case .stack: return "square.stack.3d.up"
+        case .spriteArea, .scene: return "gamecontroller"
+        case .node: return "circle.dotted"
+        case .other: return "doc.text"
+        }
+    }
+
+    /// What kind of object this script belongs to, for library
+    /// suggestions and where statements go by default.
+    private var targetKind: HypeTalkSnippetCatalog.TargetKind {
+        guard let target = resolvedTarget else { return .other }
+        switch target {
+        case .part(let id):
+            switch document.document.parts.first(where: { $0.id == id })?.partType {
+            case .button?: return .button
+            case .field?: return .field
+            case .spriteArea?: return .spriteArea
+            default: return .other
+            }
+        case .card: return .card
+        case .background: return .background
+        case .stack: return .stack
+        case .scene: return .scene
+        case .node: return .node
+        case .hype: return .other
+        }
+    }
+
+    /// Words offered by completion (Esc): HypeTalk vocabulary, snippet
+    /// keywords, and this stack's part names.
+    private var completionVocabulary: [String] {
+        HypeTalkHighlighter.completionVocabulary + partNames.filter { !$0.contains(" ") }
     }
 
     private var goToLinePopover: some View {
@@ -648,6 +529,7 @@ struct ScriptEditor: View {
                     .background(Capsule().fill(Color.red.opacity(0.2)))
                 Spacer()
                 Button {
+                    showAI = true
                     queuedAIPrompt = "Fix every syntax error in this script. Keep its behavior and all handlers the same."
                 } label: {
                     Label("Fix with AI", systemImage: "wand.and.sparkles")
@@ -711,6 +593,15 @@ struct ScriptEditor: View {
         HStack(spacing: 10) {
             syntaxStatus
             Spacer()
+            if scriptText.contains(HypeTalkPlaceholder.open) {
+                Text("⇥ next placeholder")
+                    .foregroundColor(.secondary)
+                    .help("Tab selects the next placeholder; Shift-Tab the previous one. Type to replace it.")
+            } else {
+                Text("esc completes")
+                    .foregroundColor(.secondary.opacity(0.8))
+                    .help("Press Esc to complete the word at the cursor")
+            }
             if editorController.selectionLength > 0 {
                 Text("\(editorController.selectionLength) selected")
                     .foregroundColor(.secondary)
@@ -733,8 +624,11 @@ struct ScriptEditor: View {
     @ViewBuilder
     private var syntaxStatus: some View {
         if let flash = checkFlash {
-            Label(flash, systemImage: "checkmark.circle.fill")
-                .foregroundColor(.green)
+            Label(flash, systemImage: flashSymbol)
+                .foregroundColor(flashTint)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(flash)
                 .accessibilityIdentifier("scriptEditor.syntaxStatus")
         } else if !diagnostics.isEmpty {
             Button {
@@ -760,81 +654,24 @@ struct ScriptEditor: View {
         }
     }
 
-    // MARK: - Command Palette
+    // MARK: - Library insertion
 
-    private var commandPalette: some View {
-        VStack(spacing: 0) {
-            Text("Commands")
-                .font(.system(size: 11, weight: .bold))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(hypeTheme.toolbarBackground.swiftUIColor)
-                .environment(\.colorScheme, hypeTheme.toolbarColorScheme)
-
-            List {
-                ForEach(categoryOrder, id: \.self) { category in
-                    Section(header: Text(category).font(.system(size: 10, weight: .bold))) {
-                        ForEach(templatesForCategory(category)) { template in
-                            Button(action: { insertTemplate(template) }) {
-                                Text(template.name)
-                                    .font(.system(size: 11))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.vertical, 1)
-                            .accessibilityIdentifier(HypeAccessibilityID.scriptTemplate(template.name))
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .accessibilityIdentifier(HypeAccessibilityID.scriptEditorCommands)
+    /// Insert a library snippet where it belongs relative to the caret (or
+    /// `location`, for drag and drop) as one undoable edit, then put the
+    /// caret on its first placeholder.
+    private func insertLibrarySnippet(_ snippet: HypeTalkSnippet, at location: NSRange? = nil) {
+        let selection = location ?? editorController.selection
+        let plan = HypeTalkSnippetInsertion.plan(
+            snippet,
+            in: editorController.textView == nil ? scriptText : editorController.text,
+            selection: selection,
+            defaultHandler: HypeTalkSnippetCatalog.defaultHandler(for: targetKind)
+        )
+        if !editorController.apply(plan, actionName: "Insert \(snippet.title)") {
+            scriptText = (scriptText as NSString).replacingCharacters(in: plan.range, with: plan.replacement)
         }
-    }
-
-    private func templatesForCategory(_ category: String) -> [ScriptTemplate] {
-        scriptTemplates.filter { $0.category == category }
-    }
-
-    /// Insert a palette template at the cursor as one undoable edit. An
-    /// empty script is replaced outright; otherwise the template goes on
-    /// its own line(s) at the caret, matching the current line's indent.
-    private func insertTemplate(_ template: ScriptTemplate) {
-        let trimmed = scriptText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            if !editorController.replaceAll(with: template.code, actionName: "Insert \(template.name)") {
-                scriptText = template.code
-            }
-            return
-        }
-        let ns = scriptText as NSString
-        let selection = editorController.selection
-        guard selection.location <= ns.length else { return }
-        let lineRange = ns.lineRange(for: NSRange(location: selection.location, length: 0))
-        let currentLine = ns.substring(with: lineRange).trimmingCharacters(in: .newlines)
-        let indent = String(currentLine.prefix(while: { $0 == " " }))
-        let indented = template.code
-            .components(separatedBy: "\n")
-            .map { $0.isEmpty ? $0 : indent + $0 }
-            .joined(separator: "\n")
-
-        let lineEnd = lineRange.location + (currentLine as NSString).length
-        if currentLine.trimmingCharacters(in: .whitespaces).isEmpty {
-            // Blank line: fill it in place (its newline is kept).
-            let range = NSRange(location: lineRange.location, length: lineEnd - lineRange.location)
-            if !editorController.replace(range: range, with: indented, actionName: "Insert \(template.name)",
-                                         select: NSRange(location: range.location + (indented as NSString).length, length: 0)) {
-                scriptText = ns.replacingCharacters(in: range, with: indented)
-            }
-            return
-        }
-        // Otherwise insert on a new line after the caret's line.
-        let location = lineEnd
-        let insertion = "\n" + indented
-        if !editorController.replace(range: NSRange(location: location, length: 0), with: insertion,
-                                     actionName: "Insert \(template.name)",
-                                     select: NSRange(location: location + (insertion as NSString).length, length: 0)) {
-            scriptText = ns.replacingCharacters(in: NSRange(location: location, length: 0), with: insertion)
+        if let note = plan.note {
+            flash(note, symbol: "info.circle.fill", tint: .accentColor)
         }
     }
 
@@ -1030,11 +867,13 @@ struct ScriptEditor: View {
         hasLiveResult = false
     }
 
-    private func flash(_ message: String) {
+    private func flash(_ message: String, symbol: String = "checkmark.circle.fill", tint: Color = .green) {
         flashTask?.cancel()
+        flashSymbol = symbol
+        flashTint = tint
         checkFlash = message
         flashTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: message.count > 40 ? 5_000_000_000 : 2_500_000_000)
             guard !Task.isCancelled else { return }
             checkFlash = nil
         }
@@ -1066,20 +905,19 @@ struct ScriptEditor: View {
         }
     }
 
-    /// Insert an example snippet from Script AI at the cursor (undoable).
-    private func insertSnippet(_ snippet: String) {
-        let selection = editorController.selection
-        let ns = scriptText as NSString
-        guard selection.location <= ns.length else { return }
-        let replaced = editorController.replace(
-            range: selection,
-            with: snippet,
-            actionName: "Insert Example",
-            select: NSRange(location: selection.location + (snippet as NSString).length, length: 0)
+    /// Insert an example from Script AI: whole handlers go at the top
+    /// level, statements into the handler at the cursor (undoable).
+    private func insertSnippet(_ code: String) {
+        let firstWord = HypeTalkSyntaxChecker.codeWords(
+            code.components(separatedBy: "\n").first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
+        ).first?.lowercased()
+        let isHandler = firstWord == "on" || firstWord == "function"
+        let unindented = ScriptEditorText.reformat(code)
+        let snippet = HypeTalkSnippet(
+            id: "ai-example", title: "Example", category: "AI",
+            kind: isHandler ? .handler : .statement, summary: "", code: unindented
         )
-        if !replaced {
-            scriptText = ns.replacingCharacters(in: selection, with: snippet)
-        }
+        insertLibrarySnippet(snippet)
     }
 
     /// The script currently stored in the document for this target.

@@ -83,6 +83,13 @@ public enum HypeTalkSyntaxChecker {
             .replacingOccurrences(of: "\r", with: "\n")
         guard !normalized.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
 
+        // Unfilled snippet placeholders (`<#name#>`) are reported as such,
+        // and the rest of the script is checked as if they were filled in.
+        let placeholders = HypeTalkPlaceholder.matches(in: normalized)
+        if !placeholders.isEmpty {
+            return placeholderDiagnostics(placeholders, in: normalized)
+        }
+
         // 1. Fast path: the real parser accepts it.
         guard let wholeScriptError = parseError(normalized) else { return [] }
 
@@ -115,6 +122,27 @@ public enum HypeTalkSyntaxChecker {
     /// checker does.
     public static func codeWords(_ line: String) -> [String] {
         Outline.codeWords(line)
+    }
+
+    static func placeholderDiagnostics(_ placeholders: [HypeTalkPlaceholder.Match], in source: String) -> [HypeTalkDiagnostic] {
+        let ns = source as NSString
+        var found: [HypeTalkDiagnostic] = placeholders.map { match in
+            let lineStart = ns.lineRange(for: NSRange(location: match.range.location, length: 0)).location
+            let line = ns.substring(to: match.range.location).filter { $0 == "\n" }.count + 1
+            return HypeTalkDiagnostic(
+                line: line,
+                message: "Fill in the placeholder “\(match.label)”",
+                column: match.range.location - lineStart,
+                length: match.range.length
+            )
+        }
+        let filled = HypeTalkPlaceholder.filled(source)
+        let placeholderLines = Set(found.map(\.line))
+        found += check(filled).filter { !placeholderLines.contains($0.line) }
+        let sorted = found.sorted { lhs, rhs in
+            lhs.line != rhs.line ? lhs.line < rhs.line : (lhs.column ?? 0) < (rhs.column ?? 0)
+        }
+        return Array(sorted.prefix(maxDiagnostics))
     }
 
     /// True when `source` has no syntax errors.

@@ -12,6 +12,9 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         /// Ollama only: the context window (`num_ctx`) to load the model
         /// with. `nil` leaves Ollama's own default in place.
         public var contextWindowTokens: Int?
+        /// Sent as `reasoning_effort` when set (Ollama: `none`, `low`,
+        /// `medium`, `high`). `nil` leaves the model's default thinking.
+        public var reasoningEffort: String?
         public var requestTimeout: TimeInterval
         public var resourceTimeout: TimeInterval
 
@@ -24,6 +27,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             modelListPath: String? = nil,
             keepAlive: String? = nil,
             contextWindowTokens: Int? = nil,
+            reasoningEffort: String? = nil,
             requestTimeout: TimeInterval = 120,
             resourceTimeout: TimeInterval = 180
         ) {
@@ -35,6 +39,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             self.modelListPath = modelListPath
             self.keepAlive = keepAlive
             self.contextWindowTokens = contextWindowTokens
+            self.reasoningEffort = reasoningEffort
             self.requestTimeout = requestTimeout
             self.resourceTimeout = resourceTimeout
         }
@@ -44,7 +49,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
             model: HypeAIConfiguration.defaultOpenAIModel
         )
 
-        public static func ollama(host: String, port: String, model: String, contextWindowTokens: Int? = nil) -> Configuration {
+        public static func ollama(host: String, port: String, model: String, contextWindowTokens: Int? = nil, reasoningEffort: String? = nil) -> Configuration {
             let baseURL = URL(string: "http://\(host):\(port)")!
             return Configuration(
                 baseURL: baseURL,
@@ -53,6 +58,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
                 providerName: "ollama",
                 keepAlive: "30m",
                 contextWindowTokens: contextWindowTokens,
+                reasoningEffort: reasoningEffort,
                 // Local models answer non-streaming requests in one blob
                 // after prompt evaluation; with long-context prompts that
                 // can take minutes, so allow far more idle time than a
@@ -205,11 +211,14 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         Self.applyProviderHeaders(to: &request, configuration: configuration)
         try Self.applyAuthorizationHeader(to: &request, configuration: configuration)
 
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": requestModel,
             "messages": try Self.messagesToOpenAIFormat(from: messages),
             "stream": false
         ]
+        if let effort = effectiveReasoningEffort {
+            body["reasoning_effort"] = effort
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
         let (data, response) = try await session.data(for: request)
@@ -254,6 +263,74 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         return decoded
     }
 
+    /// Progress of a streamed completion: how much the model has thought so
+    /// far and the reply text received so far.
+    public struct CompletionProgress: Sendable, Equatable {
+        public var reasoningCharacters: Int
+        public var content: String
+    }
+
+    /// One chat turn, streamed. Reports progress as reasoning and content
+    /// arrive (Ollama's OpenAI endpoint streams thinking in
+    /// `delta.reasoning`) and returns the final reply with any inline
+    /// `<think>` blocks removed. Streaming keeps a long generation from
+    /// tripping idle timeouts and lets the UI show live progress.
+    public func streamCompletion(
+        messages: [OllamaMessage],
+        progress: @escaping @Sendable (CompletionProgress) async -> Void
+    ) async throws -> String {
+        await ensureOllamaContextWindow(model: configuration.model)
+        let url = Self.endpoint(configuration.chatCompletionsPath, baseURL: configuration.baseURL)
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        Self.applyProviderHeaders(to: &request, configuration: configuration)
+        try Self.applyAuthorizationHeader(to: &request, configuration: configuration)
+        let body = try chatCompletionBody(model: configuration.model, messages: messages, tools: [], stream: true)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        logger.aiInput(describeChatRequest(url: url, model: configuration.model, messages: messages, tools: []), source: providerName)
+
+        let (bytes, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            var data = Data()
+            for try await byte in bytes { data.append(byte); if data.count > 64_000 { break } }
+            throw StreamingError.requestFailed(Self.describeFailure(response: response, data: data))
+        }
+
+        var state = CompletionProgress(reasoningCharacters: 0, content: "")
+        var lastReport = Date.distantPast
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard line.hasPrefix("data:") else { continue }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            if payload == "[DONE]" { break }
+            guard let delta = Self.streamDelta(payload) else { continue }
+            state.reasoningCharacters += delta.reasoning.count
+            state.content += delta.content
+            if Date().timeIntervalSince(lastReport) > 0.12 {
+                lastReport = Date()
+                await progress(state)
+            }
+        }
+        await progress(state)
+        let cleaned = Self.extractThinkingBlocks(from: state.content).content ?? ""
+        logger.aiOutput("streamed reply: \(cleaned.count) chars, \(state.reasoningCharacters) reasoning chars", source: providerName)
+        return cleaned
+    }
+
+    static func streamDelta(_ json: String) -> (content: String, reasoning: String)? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = object["choices"] as? [[String: Any]],
+              let delta = choices.first?["delta"] as? [String: Any] else { return nil }
+        let content = delta["content"] as? String ?? ""
+        let reasoning = ["reasoning", "reasoning_content", "thinking"]
+            .compactMap { delta[$0] as? String }
+            .joined()
+        return (content, reasoning)
+    }
+
     public nonisolated func chatStream(messages: [OllamaMessage], tools: [OllamaTool]) -> AsyncStream<String> {
         let config = self.configuration
         let session = self.session
@@ -292,6 +369,17 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
 
                     if let keepAlive = config.keepAlive {
                         body["keep_alive"] = keepAlive
+                    }
+                    if let effort = config.reasoningEffort {
+                        let sendEffort: Bool
+                        if config.contextWindowTokens == nil {
+                            sendEffort = true
+                        } else {
+                            sendEffort = await OllamaContextWindow.supportsThinking(
+                                baseURL: config.baseURL, model: config.model, session: session
+                            )
+                        }
+                        if sendEffort { body["reasoning_effort"] = effort }
                     }
 
                     if !tools.isEmpty {
@@ -371,7 +459,18 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
 
     /// Ollama only: make sure the model is resident with the configured
     /// context window before a request goes out (see `OllamaContextWindow`).
+    /// `configuration.reasoningEffort`, but only for models that can think
+    /// (sending one to a model without thinking can be rejected).
+    private var effectiveReasoningEffort: String?
+
     private func ensureOllamaContextWindow(model: String) async {
+        if let effort = configuration.reasoningEffort, configuration.contextWindowTokens != nil {
+            effectiveReasoningEffort = await OllamaContextWindow.supportsThinking(
+                baseURL: configuration.baseURL, model: model, session: session
+            ) ? effort : nil
+        } else {
+            effectiveReasoningEffort = configuration.reasoningEffort
+        }
         guard let tokens = configuration.contextWindowTokens else { return }
         await OllamaContextWindow.ensureLoaded(
             baseURL: configuration.baseURL,
@@ -395,6 +494,9 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
 
         if let keepAlive = configuration.keepAlive {
             body["keep_alive"] = keepAlive
+        }
+        if let effort = effectiveReasoningEffort {
+            body["reasoning_effort"] = effort
         }
         if let tokens = configuration.contextWindowTokens {
             // Ignored by Ollama's OpenAI-compatible endpoint today
@@ -596,7 +698,7 @@ public actor OpenAIChatCompletionsClient: HypeAIClient {
         return result
     }
 
-    private static func extractThinkingBlocks(from content: String) -> (content: String?, thinking: String?) {
+    static func extractThinkingBlocks(from content: String) -> (content: String?, thinking: String?) {
         var remaining = content
         var blocks: [String] = []
 
