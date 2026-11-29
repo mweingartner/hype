@@ -29,7 +29,8 @@ final class HypeAutomationRegistry {
         currentCardId: UUID?,
         selectedPartIds: Set<UUID>,
         currentTool: ToolName,
-        editingBackground: Bool
+        editingBackground: Bool,
+        makeActive: Bool = true
     ) {
         let stackId = binding.wrappedValue.document.stack.id
         sessions[stackId] = HypeAutomationSession(
@@ -41,7 +42,20 @@ final class HypeAutomationRegistry {
             editingBackground: editingBackground,
             updatedAt: Date()
         )
-        activeStackId = stackId
+        // Only the focused stack (or the first one registered) becomes
+        // active. A background window refreshing its state — a script
+        // changing cards, an idle handler — must not steal "active" from
+        // the stack the user is looking at, or automation clients (the
+        // debug bridge, MCP) resolve objects in the wrong stack.
+        if makeActive || activeStackId == nil || sessions[activeStackId!] == nil {
+            activeStackId = stackId
+        }
+    }
+
+    /// The stack automation clients treat as current, if it has a session.
+    var activeSessionStackId: UUID? {
+        guard let activeStackId, sessions[activeStackId] != nil else { return nil }
+        return activeStackId
     }
 
     func remove(stackId: UUID) {
@@ -92,7 +106,8 @@ final class HypeAutomationRegistry {
             currentCardId: currentCardId ?? session.currentCardId,
             selectedPartIds: session.selectedPartIds,
             currentTool: session.currentTool,
-            editingBackground: session.editingBackground
+            editingBackground: session.editingBackground,
+            makeActive: false
         )
     }
 }
