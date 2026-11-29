@@ -129,8 +129,20 @@ public struct SpriteSceneSimulator: Sendable {
 
     /// Run `count` frameUpdates of `dt` seconds each. Stops early after a
     /// runtime error (like the app, which disables dispatch on error).
+    /// Wall-clock budget for `runFrames`; nil = unlimited. The AI tool sets
+    /// one so a pathological script can't stall the assistant.
+    public var wallClockBudget: TimeInterval?
+    /// True when the last `runFrames` stopped early on the wall-clock budget.
+    public private(set) var stoppedOnBudget = false
+
     public mutating func runFrames(_ count: Int, dt: Double = 1.0 / 60) async {
+        let started = Date()
+        stoppedOnBudget = false
         for _ in 0..<max(0, count) {
+            if let wallClockBudget, Date().timeIntervalSince(started) > wallClockBudget {
+                stoppedOnBudget = true
+                return
+            }
             let before = errors.count
             await send("frameUpdate", params: [String(dt)])
             elapsed += dt

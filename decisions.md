@@ -171,6 +171,16 @@ document semantics.
 - A handler's sprite-area mutation batch is flushed and reset around every
   nested handler call and `send`, so callee and caller always see each
   other's sprite changes.
+- While a gameplay dispatch runs, the runtime suppresses *all* progressive
+  publishes (the flag is runtime-wide, not per task); a request, listener or
+  timer callback that re-enters the actor during that window updates only the
+  runtime's copy and reaches the UI with the next result. Accepted: gameplay
+  handlers are short.
+- `render_3d_model_to_sprite` renders untrusted model bytes. Loaders may
+  follow texture references inside OBJ/DAE/USDZ files to local paths; the
+  output is only an image asset in the same stack, the temp directory is
+  private and removed, and size/frame caps bound the work. Do not widen it to
+  write anywhere else or to take file paths.
 - Game logic shipped as samples or patterns must be plain HypeTalk that
   passes the parser and plays headlessly under `SpriteSceneSimulator`
   tests; new sample art must be original (no recreations of existing games'

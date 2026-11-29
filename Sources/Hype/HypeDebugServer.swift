@@ -724,6 +724,11 @@ final class HypeDebugServer: @unchecked Sendable {
                     limit: limit
                 ))
             case "debug/captureSpriteArea":
+                // Writes a file (in the app temp directory only), so it is
+                // gated like the other mutating debug methods.
+                guard allowMCPMutations() else {
+                    return jsonRPCError(id: id, code: -32000, message: "MCP mutations are disabled.")
+                }
                 guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id),
                       let capture = canvas.debugCaptureSpriteArea(area: params["area"] as? String) else {
                     return jsonRPCError(id: id, code: -32002, message: "No live sprite area to capture (browse mode, visible card?).")
@@ -738,6 +743,15 @@ final class HypeDebugServer: @unchecked Sendable {
                         .joined()
                     let url = directory.appendingPathComponent("\(safeName)-\(Int(Date().timeIntervalSince1970 * 1000)).png")
                     try capture.png.write(to: url, options: .atomic)
+                    // Keep only the 50 newest captures.
+                    if let files = try? FileManager.default.contentsOfDirectory(
+                        at: directory, includingPropertiesForKeys: [.contentModificationDateKey]
+                    ), files.count > 50 {
+                        let dated = files.map { file in
+                            (file, (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
+                        }.sorted { $0.1 > $1.1 }
+                        for (old, _) in dated.dropFirst(50) { try? FileManager.default.removeItem(at: old) }
+                    }
                     return jsonRPCResult(id: id, result: ["path": url.path, "bytes": capture.png.count])
                 } catch {
                     return jsonRPCError(id: id, code: -32603, message: "Capture write failed: \(error.localizedDescription)")

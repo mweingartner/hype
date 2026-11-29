@@ -17,6 +17,7 @@ package enum ArcadeExecutorBranches {
         guard var sim = SpriteSceneSimulator(document: document, spriteAreaName: areaName) else {
             return "Sprite area '\(areaName)' not found"
         }
+        sim.wallClockBudget = 20
         let frames = max(0, min(3600, Int(arguments["frames"] ?? "") ?? 120))
         let dt = max(1.0 / 240, min(0.1, Double(arguments["dt"] ?? "") ?? 1.0 / 60))
         let keys = (arguments["hold_keys"] ?? "")
@@ -54,6 +55,9 @@ package enum ArcadeExecutorBranches {
 
         var lines: [String] = []
         lines.append("Simulated \(frames) frame(s) of \(String(format: "%.4f", dt)) s (\(String(format: "%.2f", sim.elapsed)) s) after sending: \(messages.joined(separator: ", "))" + (keys.isEmpty ? "" : "; holding \(keys.joined(separator: "+"))"))
+        if sim.stoppedOnBudget {
+            lines.append("Stopped early after 20 s of wall-clock time — the frame loop is too slow; simplify per-frame work.")
+        }
         if sim.errors.isEmpty {
             lines.append("Runtime errors: none")
         } else {

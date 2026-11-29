@@ -2394,6 +2394,10 @@ class CardCanvasNSView: NSView {
     /// `enqueueSpriteDispatch`). One dispatch runs at a time per area.
     fileprivate var spriteDispatchQueues: [UUID: [PendingSpriteDispatch]] = [:]
     fileprivate var spriteDispatchBusy: Set<UUID> = []
+    /// Bumped when a sprite area's queue is cleared while a dispatch is in
+    /// flight; a completion from an older generation no longer releases the
+    /// queue (so a stale dispatch can't let two run at once).
+    fileprivate var spriteDispatchGenerations: [UUID: Int] = [:]
     /// Frame-loop health counters per sprite area (debug bridge).
     var spriteRuntimeMetrics: [UUID: SpriteRuntimeMetrics] = [:]
     private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, context: ScriptDispatchContext, hasHandler: Bool)] = [:]
@@ -7474,11 +7478,13 @@ extension CardCanvasNSView {
         let next = queue.removeFirst()
         spriteDispatchQueues[partId] = queue.isEmpty ? nil : queue
         spriteDispatchBusy.insert(partId)
+        let generation = spriteDispatchGenerations[partId, default: 0]
         var finished = false
         next.run { [weak self] in
             guard !finished else { return }
             finished = true
-            guard let self else { return }
+            guard let self,
+                  self.spriteDispatchGenerations[partId, default: 0] == generation else { return }
             self.spriteDispatchBusy.remove(partId)
             self.pumpSpriteDispatchQueue(partId: partId)
         }
@@ -7489,10 +7495,15 @@ extension CardCanvasNSView {
     func clearSpriteDispatchQueue(partId: UUID? = nil, includingInFlight: Bool = true) {
         if let partId {
             spriteDispatchQueues.removeValue(forKey: partId)
-            if includingInFlight { spriteDispatchBusy.remove(partId) }
+            if includingInFlight, spriteDispatchBusy.remove(partId) != nil {
+                spriteDispatchGenerations[partId, default: 0] += 1
+            }
         } else {
             spriteDispatchQueues.removeAll()
-            if includingInFlight { spriteDispatchBusy.removeAll() }
+            if includingInFlight {
+                for busy in spriteDispatchBusy { spriteDispatchGenerations[busy, default: 0] += 1 }
+                spriteDispatchBusy.removeAll()
+            }
         }
     }
 
