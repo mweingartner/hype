@@ -86,9 +86,36 @@ private func write(_ document: HypeDocument, to url: URL) throws {
     try HypeSQLiteStackStore().save(document, toPackageAt: url)
 }
 
-let outputPath = CommandLine.arguments.dropFirst().first
-    ?? "TestStacks/PacmanAccessibilityTestbed.hype"
-let outputURL = URL(fileURLWithPath: outputPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
-let document = try makePacmanAccessibilityTestbed()
-try write(document, to: outputURL)
-print("Wrote \(outputURL.path)")
+let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+if arguments.first == "--arcade" {
+    // `HypePacmanTestbedBuilder --arcade [outputDir] [--assets dir]`
+    // writes the three arcade sample stacks. Art comes from `<assets
+    // dir>/<asset name>.png` (images generated with Hype's image tools;
+    // default TestStacks/ArcadeAssets) with procedural fallbacks.
+    var rest = Array(arguments.dropFirst())
+    var assetPath = "TestStacks/ArcadeAssets"
+    if let flag = rest.firstIndex(of: "--assets"), flag + 1 < rest.count {
+        assetPath = rest[flag + 1]
+        rest.removeSubrange(flag...(flag + 1))
+    }
+    let outputDirectory = URL(fileURLWithPath: rest.first ?? "TestStacks", relativeTo: workingDirectory)
+    let assetDirectory = URL(fileURLWithPath: assetPath, relativeTo: workingDirectory)
+    for game in ArcadeSampleGame.allCases {
+        let document = try ArcadeSampleStacks.makeDocument(game, assetDirectory: assetDirectory)
+        let url = outputDirectory.appendingPathComponent(game.fileName)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        try write(document, to: url)
+        let generated = document.assetRepository.assets.filter { $0.tags.contains("ai-generated") }.count
+        print("Wrote \(url.path) (\(generated)/\(document.assetRepository.assets.count) generated art assets)")
+    }
+} else {
+    let outputPath = arguments.first ?? "TestStacks/PacmanAccessibilityTestbed.hype"
+    let outputURL = URL(fileURLWithPath: outputPath, relativeTo: workingDirectory)
+    let document = try makePacmanAccessibilityTestbed()
+    try write(document, to: outputURL)
+    print("Wrote \(outputURL.path)")
+}

@@ -699,6 +699,20 @@ final class HypeDebugServer: @unchecked Sendable {
                     y: (params["y"] as? NSNumber)?.doubleValue
                 )
                 return jsonRPCResult(id: id, result: result)
+            case "debug/stepSpriteFrames":
+                guard allowMCPMutations() else {
+                    return jsonRPCError(id: id, code: -32000, message: "MCP mutations are disabled.")
+                }
+                guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id) else {
+                    return jsonRPCError(id: id, code: -32002, message: "No live card canvas.")
+                }
+                let frames = max(1, min(600, (params["frames"] as? NSNumber)?.intValue ?? 60))
+                let dt = max(1.0 / 240, min(0.1, (params["dt"] as? NSNumber)?.doubleValue ?? 1.0 / 60))
+                return jsonRPCResult(id: id, result: await canvas.debugStepSpriteFrames(
+                    area: params["area"] as? String,
+                    frames: frames,
+                    dt: dt
+                ))
             case "debug/spriteState":
                 guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id) else {
                     return jsonRPCError(id: id, code: -32002, message: "No live card canvas.")

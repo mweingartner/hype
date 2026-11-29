@@ -37,9 +37,9 @@ public enum LanternMazeSample {
 
     static let art: [ArcadeArtSpec] = [
         ArcadeArtSpec(name: "lm_wisp_1", width: 28, height: 28,
-                      prompt: "Cute glowing teal will-o'-the-wisp spirit, round body, big friendly eyes, mouth open facing right, tiny flame tail on the left, 2D arcade game sprite, crisp clean outline, transparent background"),
+                      prompt: "Cute glowing teal will-o'-the-wisp flame spirit with two big friendly eyes looking right, teardrop flame body with its tail streaming to the left, 2D arcade game sprite, crisp clean outline, transparent background"),
         ArcadeArtSpec(name: "lm_wisp_2", width: 28, height: 28,
-                      prompt: "Same cute glowing teal will-o'-the-wisp spirit as a round body facing right with mouth closed and flame tail flickering, 2D arcade game sprite, crisp clean outline, transparent background"),
+                      prompt: "Same cute glowing teal will-o'-the-wisp flame spirit looking right, flame tail flickering upward in a second animation frame, 2D arcade game sprite, crisp clean outline, transparent background"),
         ArcadeArtSpec(name: "lm_shade_1", width: 28, height: 28,
                       prompt: "Spooky crimson hooded shadow creature with glowing white eyes and a ragged hem, 2D arcade game enemy sprite, transparent background"),
         ArcadeArtSpec(name: "lm_shade_2", width: 28, height: 28,
@@ -53,7 +53,7 @@ public enum LanternMazeSample {
         ArcadeArtSpec(name: "lm_shade_flash", width: 28, height: 28,
                       prompt: "Frightened white hooded shadow creature, wobbly worried mouth, small red eyes, 2D arcade game sprite, transparent background"),
         ArcadeArtSpec(name: "lm_shade_eyes", width: 28, height: 28,
-                      prompt: "Just a pair of floating glowing white eyes with dark blue pupils, 2D arcade game sprite, transparent background"),
+                      prompt: "Just a pair of floating glowing yellow eyes in a wisp of smoke, 2D arcade game sprite, transparent background"),
         ArcadeArtSpec(name: "lm_seed", width: 8, height: 8,
                       prompt: "Tiny glowing golden seed of light, 2D arcade game pickup, transparent background"),
         ArcadeArtSpec(name: "lm_lantern", width: 22, height: 22,
@@ -627,42 +627,42 @@ end updateHud
         let s = rect.width
         switch name {
         case "lm_wisp_1", "lm_wisp_2":
+            // A teal teardrop flame looking right, tail streaming left.
             ArcadeSampleStacks.glow(rect, "#5CF2E6")
-            let body = rect.insetBy(dx: 4, dy: 4)
-            ArcadeSampleStacks.fillOval(body, "#7FFFF0")
-            if name == "lm_wisp_1" {
-                // open mouth facing right
-                ArcadeSampleStacks.color("#070B1A").setFill()
-                let mouth = NSBezierPath()
-                mouth.move(to: CGPoint(x: body.midX, y: body.midY))
-                mouth.line(to: CGPoint(x: body.maxX + 1, y: body.midY + 5))
-                mouth.line(to: CGPoint(x: body.maxX + 1, y: body.midY - 5))
-                mouth.close()
-                mouth.fill()
-            }
-            ArcadeSampleStacks.fillOval(CGRect(x: body.midX - 1, y: body.midY + 3, width: 4, height: 5), "#070B1A")
+            let flame = NSBezierPath()
+            let tailY = name == "lm_wisp_1" ? s * 0.5 : s * 0.72
+            flame.move(to: CGPoint(x: s * 0.02, y: tailY))
+            flame.curve(to: CGPoint(x: s * 0.6, y: s * 0.9), controlPoint1: CGPoint(x: s * 0.25, y: tailY + s * 0.12), controlPoint2: CGPoint(x: s * 0.35, y: s * 0.92))
+            flame.appendArc(withCenter: CGPoint(x: s * 0.6, y: s * 0.5), radius: s * 0.38, startAngle: 90, endAngle: -90, clockwise: true)
+            flame.curve(to: CGPoint(x: s * 0.02, y: tailY), controlPoint1: CGPoint(x: s * 0.35, y: s * 0.08), controlPoint2: CGPoint(x: s * 0.25, y: tailY - s * 0.12))
+            flame.close()
+            ArcadeSampleStacks.color("#7FFFF0").setFill()
+            flame.fill()
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.5, y: s * 0.46, width: s * 0.13, height: s * 0.2), "#0B2A3A")
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.7, y: s * 0.46, width: s * 0.13, height: s * 0.2), "#0B2A3A")
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.53, y: s * 0.58, width: s * 0.05, height: s * 0.06), "#FFFFFF")
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.73, y: s * 0.58, width: s * 0.05, height: s * 0.06), "#FFFFFF")
         case let shade where shade.hasPrefix("lm_shade_"):
-            let palette = ["lm_shade_1": "#E5383B", "lm_shade_2": "#B56CFF", "lm_shade_3": "#6CCB4E",
-                           "lm_shade_4": "#FFA62B", "lm_shade_scared": "#4D7CFF", "lm_shade_flash": "#F4F4FF"]
+            // A hooded cloak (pointed hood, flared robe) with glowing eyes.
+            let palette = ["lm_shade_1": "#C8323A", "lm_shade_2": "#9A5BE0", "lm_shade_3": "#4FA84A",
+                           "lm_shade_4": "#E08A1E", "lm_shade_scared": "#4D7CFF", "lm_shade_flash": "#F4F4FF"]
             if shade != "lm_shade_eyes" {
-                let body = NSBezierPath()
-                let inset = rect.insetBy(dx: 3, dy: 2)
-                body.move(to: CGPoint(x: inset.minX, y: inset.minY))
-                for step in 0...4 {
-                    let x = inset.minX + inset.width * CGFloat(step) / 4
-                    body.line(to: CGPoint(x: x, y: inset.minY + (step % 2 == 0 ? 0 : 4)))
-                }
-                body.line(to: CGPoint(x: inset.maxX, y: inset.midY))
-                body.appendArc(withCenter: CGPoint(x: inset.midX, y: inset.midY), radius: inset.width / 2, startAngle: 0, endAngle: 180)
-                body.close()
+                let cloak = NSBezierPath()
+                cloak.move(to: CGPoint(x: s * 0.5, y: s * 0.98))
+                cloak.curve(to: CGPoint(x: s * 0.06, y: s * 0.04), controlPoint1: CGPoint(x: s * 0.16, y: s * 0.8), controlPoint2: CGPoint(x: s * 0.2, y: s * 0.3))
+                cloak.line(to: CGPoint(x: s * 0.94, y: s * 0.04))
+                cloak.curve(to: CGPoint(x: s * 0.5, y: s * 0.98), controlPoint1: CGPoint(x: s * 0.8, y: s * 0.3), controlPoint2: CGPoint(x: s * 0.84, y: s * 0.8))
+                cloak.close()
                 ArcadeSampleStacks.color(palette[shade] ?? "#FFFFFF").setFill()
-                body.fill()
+                cloak.fill()
+                // dark face opening under the hood
+                ArcadeSampleStacks.fillOval(CGRect(x: s * 0.27, y: s * 0.4, width: s * 0.46, height: s * 0.34), "#120A1C")
             }
-            let eyeColor = shade == "lm_shade_scared" || shade == "lm_shade_flash" ? "#FFE0E0" : "#FFFFFF"
-            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.26, y: s * 0.48, width: s * 0.2, height: s * 0.24), eyeColor)
-            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.54, y: s * 0.48, width: s * 0.2, height: s * 0.24), eyeColor)
-            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.32, y: s * 0.52, width: s * 0.1, height: s * 0.12), "#1B2A6B")
-            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.60, y: s * 0.52, width: s * 0.1, height: s * 0.12), "#1B2A6B")
+            let eyeColor = shade == "lm_shade_scared" || shade == "lm_shade_flash" ? "#FFD0D0" : "#F9F871"
+            ArcadeSampleStacks.glow(CGRect(x: s * 0.28, y: s * 0.46, width: s * 0.22, height: s * 0.22), eyeColor)
+            ArcadeSampleStacks.glow(CGRect(x: s * 0.5, y: s * 0.46, width: s * 0.22, height: s * 0.22), eyeColor)
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.34, y: s * 0.52, width: s * 0.1, height: s * 0.1), eyeColor)
+            ArcadeSampleStacks.fillOval(CGRect(x: s * 0.56, y: s * 0.52, width: s * 0.1, height: s * 0.1), eyeColor)
         case "lm_seed":
             ArcadeSampleStacks.glow(rect, "#FFE27A")
             ArcadeSampleStacks.fillOval(rect.insetBy(dx: 2, dy: 2), "#FFF3B0")

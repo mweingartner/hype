@@ -1343,8 +1343,9 @@ struct CardCanvasView: NSViewRepresentable {
                         // Nothing persisted changed: refresh the canvas from
                         // the (session-overlaid) authored document and
                         // reconcile the live scenes; no document write.
+                        // No card redraw: nothing the card draws changed, and
+                        // the sprite area's SKView renders itself.
                         nsView.document = parent.document.document
-                        nsView.needsDisplay = true
                         nsView.applyRuntimeSpriteResult(baselines: runtimeBaselines)
                         resultDocument = nil
                     } else {
@@ -1601,6 +1602,11 @@ struct CardCanvasView: NSViewRepresentable {
                 snapshot = parent.document.document
                 baselines = [:]
             }
+            // While sprite scenes are live this canvas applies the result
+            // itself (live scene state becomes play-session state), so the
+            // runtime's end-of-dispatch re-publish would only write that
+            // state into the authored document behind the session's back.
+            let publishesDocumentChange = publishesDocumentChange && baselines.isEmpty
             let config = runtimeConfiguration()
             Task {
                 let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
@@ -1847,7 +1853,12 @@ class CardCanvasNSView: NSView {
                 continue
             }
             guard adjusted.parts[index].sceneSpec == session.authoredSceneSpec else {
+                // The authored scene changed underneath the session (an
+                // authoring edit, or a runtime publish from another path):
+                // the document is now the source of truth, globals included.
                 spritePlaySessions.removeValue(forKey: partId)
+                playSessionGlobals = nil
+                adjusted.scriptGlobals = authored.scriptGlobals
                 continue
             }
             adjusted.parts[index].sceneSpec = session.liveSceneSpec
@@ -7494,10 +7505,11 @@ extension CardCanvasNSView {
         completion: @escaping @MainActor () -> Void
     ) {
         guard let coordinator else { completion(); return }
-        // Clicks keep progressive publishing (scripted animations with
-        // `wait` inside a mouseUp stay visible); per-frame gameplay
-        // messages publish only their final result.
-        let progressive = message == "mouseDown" || message == "mouseUp"
+        // Gameplay messages (clicks included) publish only their final
+        // result, which this canvas applies as play-session state. A
+        // mid-handler publish would write live sprite state into the
+        // authored document and race the session.
+        let progressive = false
         if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
             coordinator.dispatchMessage(
                 message,
@@ -7610,6 +7622,43 @@ extension CardCanvasNSView {
             }
         }
         return ["ok": true, "kind": "key", "key": name, "phase": phase, "keysDown": SpriteKeyboardState.shared.keysDown]
+    }
+
+    /// Drive `frames` frameUpdates of `dt` seconds through the real
+    /// dispatch pipeline (canvas queue → runtime → reconcile), waiting for
+    /// each to finish. For automated play-testing when the window is not
+    /// on screen (SpriteKit only ticks visible views). SpriteKit physics
+    /// and actions do not advance; scripted motion does.
+    func debugStepSpriteFrames(area: String?, frames: Int, dt: Double) async -> [String: Any] {
+        guard let partId = debugSpriteAreaId(named: area),
+              let scene = spriteScenes[partId] else {
+            return ["error": "No live sprite area\(area.map { " named \"\($0)\"" } ?? ""). Is the stack in browse mode?"]
+        }
+        var completed = 0
+        let started = CACurrentMediaTime()
+        for _ in 0..<frames {
+            var waited = 0
+            while (frameUpdateDispatchInFlight.contains(partId) || spriteDispatchBusy.contains(partId)) && waited < 400 {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+                waited += 1
+            }
+            guard spriteScenes[partId] === scene, !spriteDispatchIsBlocked(for: partId) else { break }
+            spriteScene(scene, didReceiveEvent: .frameUpdate(deltaTime: dt))
+            completed += 1
+        }
+        var waited = 0
+        while (frameUpdateDispatchInFlight.contains(partId) || spriteDispatchBusy.contains(partId)) && waited < 1000 {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+            waited += 1
+        }
+        let seconds = CACurrentMediaTime() - started
+        return [
+            "ok": true,
+            "framesRequested": frames,
+            "framesDispatched": completed,
+            "wallSeconds": (seconds * 1000).rounded() / 1000,
+            "blocked": spriteDispatchIsBlocked(for: partId),
+        ]
     }
 
     /// Live state of a sprite area: nodes read from the SKNode tree (not
