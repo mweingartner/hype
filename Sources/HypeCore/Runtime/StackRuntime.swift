@@ -915,8 +915,11 @@ public actor StackRuntime: ScriptRuntimeProviding {
     }
 
     public func publishDocument(_ updatedDocument: HypeDocument) async {
-        document = updatedDocument
+        // Gameplay dispatches don't publish mid-handler; they also leave the
+        // runtime's document alone, so an authoring sync that lands while
+        // they run is merged at the end instead of overwritten here.
         guard currentDispatchAllowsProgressivePublish else { return }
+        document = updatedDocument
         let stackId = updatedDocument.stack.id
         await MainActor.run {
             NotificationCenter.default.post(

@@ -1664,7 +1664,10 @@ public struct Parser: Sendable {
             var shapeTypeExpr: Expression? = nil
             if current.type == .with {
                 _ = advance()
-                if current.type == .identifier && current.value.lowercased() == "type" { _ = advance() }
+                // `type` lexes as the `type` command keyword (.typeText),
+                // not an identifier; accept both so `with type circle`
+                // doesn't parse `type circle` as the shape-type value.
+                if (current.type == .identifier || current.type == .typeText) && current.value.lowercased() == "type" { _ = advance() }
                 if current.type == .identifier {
                     shapeTypeExpr = .literal(current.value)
                     _ = advance()
