@@ -4001,7 +4001,10 @@ class CardCanvasNSView: NSView {
             NotificationCenter.default.post(
                 name: .openPartScriptEditor,
                 object: nil,
-                userInfo: ["partId": part.id, "target": ScriptTarget.part(part.id)]
+                userInfo: ScriptEditorRequestRouting.userInfo(
+                    target: .part(part.id),
+                    stackId: document.stack.id
+                )
             )
             return
         }

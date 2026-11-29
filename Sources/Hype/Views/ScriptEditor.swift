@@ -37,6 +37,81 @@ enum ScriptTarget: Equatable {
         case .hype: return "hype"
         }
     }
+
+    /// Whether `document` owns the object this target names. `nil` for
+    /// the targets that are not tied to a specific stack object
+    /// (`.stack` names whichever stack handles it; `.hype` is app-global).
+    func isOwned(by document: HypeDocument) -> Bool? {
+        switch self {
+        case .part(let id):
+            return document.parts.contains { $0.id == id }
+        case .card(let id):
+            return document.cards.contains { $0.id == id }
+        case .background(let id):
+            return document.backgrounds.contains { $0.id == id }
+        case .scene(let partId, _), .node(let partId, _):
+            return document.parts.contains { $0.id == partId }
+        case .stack, .hype:
+            return nil
+        }
+    }
+
+    /// Dedup key for `activeScriptWindows`, scoped to the owning stack so
+    /// two open stacks never share an editor window (e.g. both stacks'
+    /// `.stack` scripts, or two copies of one stack with identical part
+    /// ids). The app-level `.hype` script is genuinely global and keeps
+    /// one window regardless of which stack opened it.
+    func windowKey(stackId: UUID) -> String {
+        if case .hype = self { return identityKey }
+        return "\(stackId.uuidString)/\(identityKey)"
+    }
+}
+
+/// Decides which open stack window handles an `.openPartScriptEditor`
+/// request. Every `MainContentView` observes that notification, so
+/// without routing each open stack raced to open the editor and the
+/// first one to run bound the window to *its* document — which, with
+/// two stacks open, was often not the stack owning the part (the
+/// editor then showed an empty script).
+enum ScriptEditorRequestRouting {
+    static func shouldHandle(
+        userInfo: [AnyHashable: Any],
+        document: HypeDocument,
+        isKeyDocument: Bool
+    ) -> Bool {
+        // Scoped post: exactly the named stack handles it.
+        if let stackId = userInfo[MenuCommandScoping.stackIdKey] as? UUID {
+            return stackId == document.stack.id
+        }
+        // Legacy unscoped post naming a stack object: the owner handles it.
+        if let owned = requestedTarget(from: userInfo)?.isOwned(by: document) {
+            return owned
+        }
+        // Unscoped and not object-specific: the key stack only.
+        return isKeyDocument
+    }
+
+    /// The target an `.openPartScriptEditor` payload asks for, using
+    /// the same precedence as `MainContentView.openPartScriptEditor`.
+    static func requestedTarget(from userInfo: [AnyHashable: Any]) -> ScriptTarget? {
+        if let target = userInfo["target"] as? ScriptTarget { return target }
+        if let partId = userInfo["partId"] as? UUID { return .part(partId) }
+        if let cardId = userInfo["cardId"] as? UUID { return .card(cardId) }
+        return nil
+    }
+
+    /// Payload for an `.openPartScriptEditor` post, scoped to `stackId`.
+    static func userInfo(target: ScriptTarget, stackId: UUID?) -> [AnyHashable: Any] {
+        var info: [AnyHashable: Any] = ["target": target]
+        switch target {
+        case .part(let partId), .scene(let partId, _), .node(let partId, _):
+            info["partId"] = partId
+        default:
+            break
+        }
+        if let stackId { info[MenuCommandScoping.stackIdKey] = stackId }
+        return info
+    }
 }
 
 func scriptEditorResolvedTarget(

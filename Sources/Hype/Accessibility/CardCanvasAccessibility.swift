@@ -605,7 +605,7 @@ extension CardCanvasNSView {
         NotificationCenter.default.post(
             name: .openPartScriptEditor,
             object: nil,
-            userInfo: ["partId": partId, "target": ScriptTarget.part(partId)]
+            userInfo: ScriptEditorRequestRouting.userInfo(target: .part(partId), stackId: document.stack.id)
         )
         return true
     }
@@ -616,7 +616,7 @@ extension CardCanvasNSView {
         NotificationCenter.default.post(
             name: .openPartScriptEditor,
             object: nil,
-            userInfo: ["partId": partId, "target": ScriptTarget.scene(partId: partId, sceneId: sceneId)]
+            userInfo: ScriptEditorRequestRouting.userInfo(target: .scene(partId: partId, sceneId: sceneId), stackId: document.stack.id)
         )
         return true
     }
@@ -627,7 +627,7 @@ extension CardCanvasNSView {
         NotificationCenter.default.post(
             name: .openPartScriptEditor,
             object: nil,
-            userInfo: ["partId": partId, "target": ScriptTarget.node(partId: partId, nodeId: nodeId)]
+            userInfo: ScriptEditorRequestRouting.userInfo(target: .node(partId: partId, nodeId: nodeId), stackId: document.stack.id)
         )
         return true
     }

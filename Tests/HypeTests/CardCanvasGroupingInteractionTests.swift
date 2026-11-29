@@ -20,6 +20,7 @@ struct CardCanvasGroupingInteractionTests {
         var count = 0
         var partId: UUID?
         var target: ScriptTarget?
+        var stackId: UUID?
     }
 
     private func groupedFixture() throws -> (CanvasState, UUID, UUID, CardCanvasView.Coordinator, CardCanvasNSView) {
@@ -323,6 +324,7 @@ struct CardCanvasGroupingInteractionTests {
                 counter.count += 1
                 counter.partId = firstId
                 counter.target = notification.userInfo?["target"] as? ScriptTarget
+                counter.stackId = notification.userInfo?[MenuCommandScoping.stackIdKey] as? UUID
             }
         }
         defer { NotificationCenter.default.removeObserver(token) }
@@ -346,6 +348,9 @@ struct CardCanvasGroupingInteractionTests {
         #expect(counter.count == 1)
         #expect(counter.partId == firstId)
         #expect(counter.target == .part(firstId))
+        // Scoped to the clicked canvas's stack so only that stack's
+        // window answers when several stacks are open.
+        #expect(counter.stackId == nsView.document.stack.id)
     }
 
     @Test("command-option click below scripting level does not open script")

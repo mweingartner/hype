@@ -248,6 +248,11 @@ public struct AppKitHostApplicationProvider: HostApplicationProvider, Sendable {
                 userInfo["partId"] = objectId
                 userInfo["target"] = ScriptTarget.part(objectId)
             }
+            // Scope to the owning stack so a background stack window
+            // never answers (and mis-binds) this request.
+            if let stackId {
+                userInfo[MenuCommandScoping.stackIdKey] = stackId
+            }
             NotificationCenter.default.post(
                 name: .openPartScriptEditor,
                 object: nil,
