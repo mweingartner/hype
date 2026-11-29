@@ -54,3 +54,80 @@ public final class SpriteSceneMouseState: @unchecked Sendable {
 
     private init() {}
 }
+
+/// Held-key state for arcade-style input polling.
+///
+/// SpriteKit scenes deliver `keyDown` / `keyUp` events (with OS
+/// auto-repeat), which is the wrong primitive for continuous movement:
+/// a game loop wants to ask "is the left arrow held right now?" every
+/// frame. The view layer records browse-mode key presses here using the
+/// same normalized names `the key` reports (`left`, `right`, `up`,
+/// `down`, `space`, `return`, `escape`, `a`…); the interpreter answers
+/// `keyIsDown("left")` and `the keysDown` from it.
+///
+/// Like `SpriteSceneMouseState` this is process-global (one key window
+/// receives keys at a time) and lock-guarded so the interpreter can read
+/// it off the main actor. The view layer clears it when the window
+/// resigns key or leaves browse mode so keys can never stick.
+public final class SpriteKeyboardState: @unchecked Sendable {
+
+    public static let shared = SpriteKeyboardState()
+
+    private var pressed: Set<String> = []
+    private let lock = NSLock()
+
+    /// Normalize a script- or event-supplied key name to the canonical
+    /// form `the key` uses. Accepts common aliases so both humans and AI
+    /// models land on the same key (`arrowleft`, `leftarrow`, `left
+    /// arrow` → `left`; `spacebar`/" " → `space`; `esc` → `escape`).
+    public static func canonicalName(_ raw: String) -> String {
+        let trimmed = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw == " " { return "space" }
+        let squashed = trimmed.replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: "_", with: "")
+            .replacingOccurrences(of: "-", with: "")
+        switch squashed {
+        case "arrowleft", "leftarrow", "leftkey": return "left"
+        case "arrowright", "rightarrow", "rightkey": return "right"
+        case "arrowup", "uparrow", "upkey": return "up"
+        case "arrowdown", "downarrow", "downkey": return "down"
+        case "spacebar", "spacekey": return "space"
+        case "esc": return "escape"
+        case "enterkey": return "enter"
+        case "returnkey": return "return"
+        default: return squashed.isEmpty ? trimmed : squashed
+        }
+    }
+
+    public func press(_ key: String) {
+        let name = Self.canonicalName(key)
+        guard !name.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        pressed.insert(name)
+    }
+
+    public func release(_ key: String) {
+        let name = Self.canonicalName(key)
+        lock.lock(); defer { lock.unlock() }
+        pressed.remove(name)
+    }
+
+    public func releaseAll() {
+        lock.lock(); defer { lock.unlock() }
+        pressed.removeAll()
+    }
+
+    public func isDown(_ key: String) -> Bool {
+        let name = Self.canonicalName(key)
+        lock.lock(); defer { lock.unlock() }
+        return pressed.contains(name)
+    }
+
+    /// Sorted, comma-separated list of held keys ("" when none).
+    public var keysDown: String {
+        lock.lock(); defer { lock.unlock() }
+        return pressed.sorted().joined(separator: ",")
+    }
+
+    private init() {}
+}

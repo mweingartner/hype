@@ -669,6 +669,65 @@ final class HypeDebugServer: @unchecked Sendable {
                     return jsonRPCError(id: id, code: -32602, message: "debug/runScript requires params.script")
                 }
                 return await runScript(script, params: params, id: id)
+            case "debug/setTool":
+                guard allowMCPMutations() else {
+                    return jsonRPCError(id: id, code: -32000, message: "MCP mutations are disabled.")
+                }
+                guard let tool = params["tool"] as? String, !tool.isEmpty else {
+                    return jsonRPCError(id: id, code: -32602, message: "debug/setTool requires params.tool (e.g. browse, button, field)")
+                }
+                let stackId = activeDebugDocument()?.stack.id
+                let ok = await AppKitHostApplicationProvider(stackId: stackId).chooseTool(tool)
+                return ok
+                    ? jsonRPCResult(id: id, result: ["ok": true, "tool": tool])
+                    : jsonRPCError(id: id, code: -32602, message: "Unknown tool \(tool)")
+            case "debug/spriteInput":
+                // Synthesized key / mouse input into a live sprite scene,
+                // through the same path real input takes. Lets agents
+                // play-test sprite games without screen control.
+                guard allowMCPMutations() else {
+                    return jsonRPCError(id: id, code: -32000, message: "MCP mutations are disabled.")
+                }
+                guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id) else {
+                    return jsonRPCError(id: id, code: -32002, message: "No live card canvas.")
+                }
+                let result = canvas.debugInjectSpriteInput(
+                    area: params["area"] as? String,
+                    key: params["key"] as? String,
+                    phase: (params["phase"] as? String) ?? "tap",
+                    x: (params["x"] as? NSNumber)?.doubleValue,
+                    y: (params["y"] as? NSNumber)?.doubleValue
+                )
+                return jsonRPCResult(id: id, result: result)
+            case "debug/spriteState":
+                guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id) else {
+                    return jsonRPCError(id: id, code: -32002, message: "No live card canvas.")
+                }
+                let limit = max(1, min(2000, (params["limit"] as? NSNumber)?.intValue ?? 200))
+                return jsonRPCResult(id: id, result: canvas.debugSpriteState(
+                    area: params["area"] as? String,
+                    prefix: params["prefix"] as? String,
+                    limit: limit
+                ))
+            case "debug/captureSpriteArea":
+                guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id),
+                      let capture = canvas.debugCaptureSpriteArea(area: params["area"] as? String) else {
+                    return jsonRPCError(id: id, code: -32002, message: "No live sprite area to capture (browse mode, visible card?).")
+                }
+                // Only ever written under the app's temporary directory.
+                let directory = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("HypeDebugCaptures", isDirectory: true)
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    let safeName = capture.name.unicodeScalars
+                        .map { CharacterSet.alphanumerics.contains($0) ? String($0) : "-" }
+                        .joined()
+                    let url = directory.appendingPathComponent("\(safeName)-\(Int(Date().timeIntervalSince1970 * 1000)).png")
+                    try capture.png.write(to: url, options: .atomic)
+                    return jsonRPCResult(id: id, result: ["path": url.path, "bytes": capture.png.count])
+                } catch {
+                    return jsonRPCError(id: id, code: -32603, message: "Capture write failed: \(error.localizedDescription)")
+                }
             case "debug/getScriptState":
                 return jsonRPCResult(id: id, result: scriptState(params: params))
             case "debug/canvasHitTest":
@@ -1091,6 +1150,9 @@ final class HypeDebugServer: @unchecked Sendable {
             document: document,
             currentCardId: card.id,
             systemProvider: AppKitSystemProvider(),
+            // A real host provider so `choose browse tool`, `go`-style host
+            // actions etc. work from debug scripts like they do in a stack.
+            hostProvider: AppKitHostApplicationProvider(stackId: document.stack.id),
             mouseX: (params["mouseX"] as? NSNumber)?.doubleValue ?? 0,
             mouseY: (params["mouseY"] as? NSNumber)?.doubleValue ?? 0,
             scriptContext: ScriptDispatchContext(
@@ -1751,6 +1813,20 @@ final class HypeDebugServer: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    /// The live canvas showing `stackId` (falls back to the key/main
+    /// window's canvas when no id is given or no window matches).
+    @MainActor
+    private func findLiveCardCanvas(forStackId stackId: UUID?) -> CardCanvasNSView? {
+        if let stackId {
+            for window in NSApp.windows {
+                if let canvas = findCardCanvas(in: window.contentView), canvas.document.stack.id == stackId {
+                    return canvas
+                }
+            }
+        }
+        return findLiveCardCanvas()
     }
 
     @MainActor

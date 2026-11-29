@@ -40,3 +40,4 @@ public struct Background: Identifiable, Codable, Sendable {
         themeName = try c.decodeIfPresent(String.self, forKey: .themeName)
     }
 }
+extension Background: Equatable {}

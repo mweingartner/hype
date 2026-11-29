@@ -886,3 +886,4 @@ public extension Part {
         progressValue = (clamped * scale).rounded() / scale
     }
 }
+extension Part: Equatable {}

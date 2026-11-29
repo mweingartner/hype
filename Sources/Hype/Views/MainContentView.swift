@@ -1323,10 +1323,9 @@ struct MainContentView: View {
     }
 
     private func refreshRuntimeStatus() {
-        let snapshot = document.document
-        let config = runtimeConfiguration()
+        let stackID = document.document.stack.id
         Task {
-            let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
+            guard let runtime = await StackRuntimeRegistry.shared.existingRuntime(stackID: stackID) else { return }
             let status = await runtime.statusSnapshot()
             await MainActor.run {
                 runtimeStatus = status
@@ -1335,10 +1334,9 @@ struct MainContentView: View {
     }
 
     private func cancelRunningScripts() {
-        let snapshot = document.document
-        let config = runtimeConfiguration()
+        let stackID = document.document.stack.id
         Task {
-            let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
+            guard let runtime = await StackRuntimeRegistry.shared.existingRuntime(stackID: stackID) else { return }
             await runtime.cancelRunningScripts()
             let status = await runtime.statusSnapshot()
             await MainActor.run {

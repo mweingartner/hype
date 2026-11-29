@@ -356,6 +356,12 @@ public struct MessageDispatcher: Sendable {
                 meshyProvider: meshyProvider,
                 mouseX: mouseX,
                 mouseY: mouseY,
+                // Carry the dispatch's script context into the handler, so
+                // commands and functions it calls resolve along the same
+                // path. Without this, a sprite-scene (or node) script could
+                // not call its own handlers or functions: they silently did
+                // nothing / returned empty.
+                scriptContext: scriptContext,
                 appScript: appScript,
                 nestedSendDepth: nestedSendDepth,
                 fileProvider: fileProvider,

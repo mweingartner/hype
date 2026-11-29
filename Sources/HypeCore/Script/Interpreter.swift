@@ -1662,11 +1662,14 @@ public struct Interpreter: Sendable {
                             document: document,
                             currentCardId: context.currentCardId
                         ) {
-                            _ = mutateActiveScene(partIndex: location.partIndex, document: &document) { spec in
-                                _ = spec.updateNode(id: location.node.id) { node in
-                                    applyNodePropertySet(property: property, value: value, to: &node)
-                                }
-                            }
+                            try applySpriteNodeProperty(
+                                property: property,
+                                value: value,
+                                partIndex: location.partIndex,
+                                nodeId: location.node.id,
+                                document: &document,
+                                handler: handler
+                            )
                             handledAsNode = true
                         }
                     }
@@ -1865,11 +1868,14 @@ public struct Interpreter: Sendable {
                         )
                     } else if let spriteTarget = locateSpriteTarget(id: context.targetId, document: document, currentCardId: context.currentCardId) {
                         if let nodeId = spriteTarget.nodeId {
-                            _ = mutateActiveScene(partIndex: spriteTarget.partIndex, document: &document) { spec in
-                                _ = spec.updateNode(id: nodeId) { node in
-                                    applyNodePropertySet(property: property, value: value, to: &node)
-                                }
-                            }
+                            try applySpriteNodeProperty(
+                                property: property,
+                                value: value,
+                                partIndex: spriteTarget.partIndex,
+                                nodeId: nodeId,
+                                document: &document,
+                                handler: handler
+                            )
                         } else {
                             _ = mutateActiveScene(partIndex: spriteTarget.partIndex, document: &document) { scene in
                                 switch property.lowercased() {
@@ -3477,6 +3483,10 @@ public struct Interpreter: Sendable {
             }
             if let idx = partIndex {
                 _ = mutateActiveScene(partIndex: idx, document: &document) { spec in
+                    // Re-creating a node by name replaces it, so level
+                    // setup / restart code is idempotent instead of
+                    // leaking unreachable same-named duplicates.
+                    Self.removeExistingNodes(named: name, from: &spec)
                     let newNode = HypeNodeSpec(
                         name: name,
                         nodeType: .shape,
@@ -3532,6 +3542,7 @@ public struct Interpreter: Sendable {
             }()
             if let idx = partIndex {
                 _ = mutateActiveScene(partIndex: idx, document: &document) { spec in
+                    Self.removeExistingNodes(named: name, from: &spec)
                     var newNode = HypeNodeSpec(name: name, nodeType: .sprite)
                     if let spriteAsset {
                         newNode.assetRef = spriteAsset.assetRef
@@ -3602,14 +3613,10 @@ public struct Interpreter: Sendable {
                     guard spec.node(id: location.node.id) != nil else { return }
                     // Parse simple action description: "moveTo x:200 y:300" or just a name
                     var action = ActionSpec(actionType: .moveTo, name: actionName)
-                    let parts = actionName.lowercased().split(separator: " ").map(String.init)
-                    if let actionType = ActionType(rawValue: parts.first ?? "") {
-                        action.actionType = actionType
-                        for index in stride(from: 1, to: parts.count, by: 2) {
-                            if index + 1 < parts.count {
-                                action.parameters[parts[index]] = parts[index + 1]
-                            }
-                        }
+                    if let parsed = Self.parseRunActionDescription(actionName) {
+                        action.actionType = parsed.type
+                        action.parameters = parsed.parameters
+                        if let duration = parsed.duration { action.duration = duration }
                     }
                     _ = spec.updateNode(id: location.node.id) { $0.actions.append(action) }
                 }
@@ -3663,11 +3670,14 @@ public struct Interpreter: Sendable {
             let nodeName = try await evaluate(nodeExpr, env: &env, document: document, context: context)
             let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
             if let location = nodeLocation(named: nodeName, document: document, currentCardId: context.currentCardId) {
-                _ = mutateActiveScene(partIndex: location.partIndex, document: &document) { spec in
-                    _ = spec.updateNode(id: location.node.id) { node in
-                        applyNodePropertySet(property: property, value: value, to: &node)
-                    }
-                }
+                try applySpriteNodeProperty(
+                    property: property,
+                    value: value,
+                    partIndex: location.partIndex,
+                    nodeId: location.node.id,
+                    document: &document,
+                    handler: handler
+                )
             }
 
         case .createTileMap(let nameExpr, let colsExpr, let rowsExpr, let tileSizeExpr, let tilesetExpr):
@@ -4726,6 +4736,32 @@ public struct Interpreter: Sendable {
             let rVal = try await evaluate(right, env: &env, document: document, context: context)
             return lVal + " " + rVal
 
+        case .functionCall(let name, let args)
+            where args.count == 2 && name.lowercased() == "intersect":
+            // HyperTalk `intersect(a, b)`: true when the two objects'
+            // rectangles overlap. Object-reference arguments must be
+            // resolved as objects, not evaluated to their contents, so
+            // this is handled before generic argument evaluation. A
+            // user-defined `intersect` function still wins.
+            if let handlerValue = try await evaluateHandlerFunctionIfAvailable(
+                name: name,
+                args: [
+                    try await evaluate(args[0], env: &env, document: document, context: context),
+                    try await evaluate(args[1], env: &env, document: document, context: context),
+                ],
+                env: &env,
+                document: document,
+                context: context,
+                handler: Handler(name: name, handlerType: .function, params: [], body: [], line: 0)
+            ) {
+                return handlerValue
+            }
+            guard let first = try await intersectBounds(args[0], env: &env, document: document, context: context),
+                  let second = try await intersectBounds(args[1], env: &env, document: document, context: context) else {
+                return "false"
+            }
+            return first.overlaps(second) ? "true" : "false"
+
         case .functionCall(let name, let args):
             var evaluatedArgs: [Value] = []
             for arg in args {
@@ -5000,6 +5036,12 @@ public struct Interpreter: Sendable {
         context: ExecutionContext
     ) async throws -> Value {
         switch name.lowercased() {
+        case "keyisdown", "iskeydown":
+            // `keyIsDown("left")` — true while the key is held in a
+            // browse-mode sprite scene. Accepts the names `the key`
+            // reports plus common aliases (see SpriteKeyboardState).
+            guard let key = args.first else { return "false" }
+            return SpriteKeyboardState.shared.isDown(key) ? "true" : "false"
         case "length":
             return String(args.first?.count ?? 0)
         case "offset":
@@ -5079,6 +5121,8 @@ public struct Interpreter: Sendable {
             return String(Int(Date().timeIntervalSince1970 * 60))
         case "seconds":
             return String(Int(Date().timeIntervalSince1970))
+        case "milliseconds", "millisecs", "millisecond":
+            return String(Int64(Date().timeIntervalSince1970 * 1000))
         case "number":
             return args.first ?? "0"
 
@@ -5356,12 +5400,20 @@ public struct Interpreter: Sendable {
                 return String(Int(Date().timeIntervalSince1970 * 60))
             case "seconds":
                 return String(Int(Date().timeIntervalSince1970))
+            case "milliseconds", "millisecs", "millisecond":
+                // LiveCode-style millisecond clock for game timing.
+                return String(Int64(Date().timeIntervalSince1970 * 1000))
             case "paramcount":
                 return String(env.handlerParams.count)
             case "params":
                 return env.joinedHandlerParams
             case "mouseloc", "the mouseloc":
                 return "\(formatNumber(context.mouseX)),\(formatNumber(context.mouseY))"
+            case "keysdown", "keysheld":
+                // Held keys for arcade-style polling, sorted and
+                // comma-separated ("left,space"). Fed by the view
+                // layer's browse-mode key tracking.
+                return SpriteKeyboardState.shared.keysDown
             case "hoveredsprite", "spriteundermouse", "hoveredspritename":
                 // Name of the sprite currently under the cursor in
                 // the active sprite-area scene — the correct HypeTalk
@@ -9260,12 +9312,21 @@ public struct Interpreter: Sendable {
     }
 
     private func spriteAreaPartIndices(document: HypeDocument, currentCardId: UUID) -> [Int] {
-        let cardParts = document.partsForCard(currentCardId)
-        let bgParts = document.cards
-            .first(where: { $0.id == currentCardId })
-            .map { document.partsForBackground($0.backgroundId) } ?? []
-        let ids = Set((cardParts + bgParts).filter { $0.partType == .spriteArea }.map(\.id))
-        return document.parts.indices.filter { ids.contains(document.parts[$0].id) }
+        // Hot path (every sprite reference in a frameUpdate): one pass over
+        // indices reading single fields, instead of filtering copies of
+        // every Part (large structs) into intermediate arrays.
+        let backgroundId = document.cards.first(where: { $0.id == currentCardId })?.backgroundId
+        var indices: [Int] = []
+        for index in document.parts.indices where document.parts[index].partType == .spriteArea {
+            if document.parts[index].cardId == currentCardId {
+                indices.append(index)
+            } else if document.parts[index].cardId == nil,
+                      let backgroundId,
+                      document.parts[index].backgroundId == backgroundId {
+                indices.append(index)
+            }
+        }
+        return indices  // document order, as before
     }
 
     private func resolveSpriteAreaPartIndex(
@@ -9389,6 +9450,71 @@ public struct Interpreter: Sendable {
             if areaSpec.scenes.contains(where: { $0.scene.name.lowercased() == name.lowercased() }) {
                 return (partIndex, areaSpec)
             }
+        }
+        return nil
+    }
+
+    /// Axis-aligned bounds used by `intersect(a, b)`. Rotation is
+    /// ignored (documented); scale is applied.
+    struct IntersectBounds: Equatable {
+        var minX: Double, minY: Double, maxX: Double, maxY: Double
+        func overlaps(_ other: IntersectBounds) -> Bool {
+            minX < other.maxX && other.minX < maxX && minY < other.maxY && other.minY < maxY
+        }
+    }
+
+    private static let intersectPartObjectTypes: Set<String> = [
+        "button", "field", "image", "video", "webpage", "spritearea", "part",
+        "chart", "pdf", "map", "slider", "stepper", "scene3d", "calendar",
+    ]
+
+    private func nodeIntersectBounds(_ node: HypeNodeSpec) -> IntersectBounds {
+        let size = effectiveNodeSize(node)
+        let halfW = size.width * abs(node.xScale) / 2
+        let halfH = size.height * abs(node.yScale) / 2
+        return IntersectBounds(
+            minX: node.position.x - halfW,
+            minY: node.position.y - halfH,
+            maxX: node.position.x + halfW,
+            maxY: node.position.y + halfH
+        )
+    }
+
+    private func partIntersectBounds(_ part: Part) -> IntersectBounds {
+        IntersectBounds(minX: part.left, minY: part.top, maxX: part.left + part.width, maxY: part.top + part.height)
+    }
+
+    private func intersectBounds(
+        _ expr: Expression,
+        env: inout Environment,
+        document: HypeDocument,
+        context: ExecutionContext
+    ) async throws -> IntersectBounds? {
+        if case .objectRef(let ref) = expr {
+            let ident = try await evaluateObjectRefIdentifier(ref.identifier, env: &env, document: document, context: context)
+            let type = ref.objectType.lowercased()
+            if Self.intersectPartObjectTypes.contains(type) {
+                if let index = findPartIndex(ref.objectType, identifier: ident, env: &env, document: document, currentCardId: context.currentCardId) {
+                    return partIntersectBounds(document.parts[index])
+                }
+                return nil
+            }
+            let nodeType: String? = (type == "sprite" || type == "node") ? nil : type
+            if let location = nodeLocation(named: ident, objectType: nodeType, document: document, currentCardId: context.currentCardId)
+                ?? nodeLocation(named: ident, document: document, currentCardId: context.currentCardId) {
+                return nodeIntersectBounds(location.node)
+            }
+            return nil
+        }
+        // Plain value: a sprite-node name first, then a part name.
+        let name = try await evaluate(expr, env: &env, document: document, context: context)
+        if let location = nodeLocation(named: name, document: document, currentCardId: context.currentCardId) {
+            return nodeIntersectBounds(location.node)
+        }
+        if let part = document.parts.first(where: {
+            ($0.cardId == context.currentCardId) && $0.name.caseInsensitiveCompare(name) == .orderedSame
+        }) {
+            return partIntersectBounds(part)
         }
         return nil
     }
@@ -9612,9 +9738,96 @@ public struct Interpreter: Sendable {
         }
     }
 
+    static let spriteImagePropertyNames: Set<String> = ["image", "texture", "asset", "imagename", "costume"]
+    static let spritePhysicsShapePropertyNames: Set<String> = ["physics", "physicsshape", "bodytype", "physicsbodytype"]
+
+    /// Set one property of a sprite-scene node. Handles the properties
+    /// that need document context (texture asset lookup, physics body
+    /// shape) and delegates everything else to `applyNodePropertySet`.
+    private func applySpriteNodeProperty(
+        property: String,
+        value: Value,
+        partIndex: Int,
+        nodeId: UUID,
+        document: inout HypeDocument,
+        handler: Handler
+    ) throws {
+        let lowered = property.lowercased()
+        if Self.spriteImagePropertyNames.contains(lowered) {
+            // `set the image of sprite "hero" to "hero_walk_2"` — swap
+            // the texture at runtime (animation frames, facing, power-up
+            // looks). An unknown asset is a reported error, never a
+            // silent no-op; empty clears the texture.
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            var newRef: AssetRef?
+            var assetSize: SizeSpec?
+            if !trimmed.isEmpty {
+                guard let asset = document.assetRepository.asset(byName: trimmed),
+                      asset.kind != .model3D else {
+                    throw ScriptError(
+                        message: "No image asset named \"\(trimmed)\" in the Asset Repository",
+                        line: handler.line,
+                        handler: handler.name
+                    )
+                }
+                newRef = document.assetRepository.assetRef(for: asset)
+                assetSize = SizeSpec(width: Double(asset.width), height: Double(asset.height))
+            }
+            _ = mutateActiveScene(partIndex: partIndex, document: &document) { spec in
+                _ = spec.updateNode(id: nodeId) { node in
+                    node.assetRef = newRef
+                    if node.size == nil, let assetSize { node.size = assetSize }
+                }
+            }
+            return
+        }
+        if Self.spritePhysicsShapePropertyNames.contains(lowered) {
+            // `set the physics of sprite "rock" to "circle"` — create,
+            // reshape or (with "none") remove the node's body. Bodies
+            // created this way use arcade defaults: no gravity, no
+            // collision response, contact-tested against everything.
+            let shapeName = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard let bodyType = PhysicsBodyType(rawValue: shapeName == "rectangle" ? "rect" : shapeName) else {
+                throw ScriptError(
+                    message: "physics must be none, rect, circle, texture, or edge (got \"\(value)\")",
+                    line: handler.line,
+                    handler: handler.name
+                )
+            }
+            _ = mutateActiveScene(partIndex: partIndex, document: &document) { spec in
+                _ = spec.updateNode(id: nodeId) { node in
+                    if bodyType == .none {
+                        node.physicsBody = nil
+                    } else if node.physicsBody != nil {
+                        node.physicsBody?.bodyType = bodyType
+                    } else {
+                        node.physicsBody = PhysicsBodySpec(
+                            bodyType: bodyType,
+                            isDynamic: bodyType != .edge,
+                            contactTestBitmask: 0xFFFFFFFF,
+                            collisionBitmask: 0,
+                            affectedByGravity: false,
+                            allowsRotation: false
+                        )
+                    }
+                }
+            }
+            return
+        }
+        _ = mutateActiveScene(partIndex: partIndex, document: &document) { spec in
+            _ = spec.updateNode(id: nodeId) { node in
+                applyNodePropertySet(property: property, value: value, to: &node)
+            }
+        }
+    }
+
     private func nodePropertyValue(_ node: HypeNodeSpec, property: String) -> Value {
         switch property.lowercased() {
         case "name":        return node.name
+        case "image", "texture", "asset", "imagename", "costume":
+            return node.assetRef?.name ?? ""
+        case "physics", "physicsshape", "bodytype", "physicsbodytype":
+            return node.physicsBody?.bodyType.rawValue ?? "none"
         case "loc", "location", "position":
             return "\(formatNumber(node.position.x)),\(formatNumber(node.position.y))"
         case "left", "left_pos":
@@ -9701,6 +9914,61 @@ public struct Interpreter: Sendable {
 
     /// Recursively search for a parent node by name and add a child node to it.
     /// Returns true if the parent was found and the child was added.
+    /// Parse a `run action` description such as `"moveBy x 20 y -10
+    /// duration 0.3"` or `"setTexture assetName hero_2"`. The action
+    /// type and parameter keys match case-insensitively (keys are mapped
+    /// to the camelCase names `SceneBridge` reads); values keep their
+    /// case so asset names survive. A `name:value` pair form is also
+    /// accepted (`moveTo x:200 y:300`). Returns nil for a bare name.
+    static func parseRunActionDescription(_ text: String) -> (type: ActionType, parameters: [String: String], duration: Double?)? {
+        var tokens: [String] = []
+        for raw in text.split(whereSeparator: { $0 == " " || $0 == "\t" }) {
+            let word = String(raw)
+            if let colon = word.firstIndex(of: ":"), colon != word.startIndex, word.index(after: colon) != word.endIndex {
+                tokens.append(String(word[..<colon]))
+                tokens.append(String(word[word.index(after: colon)...]))
+            } else {
+                tokens.append(word.hasSuffix(":") ? String(word.dropLast()) : word)
+            }
+        }
+        guard let first = tokens.first,
+              let type = ActionType.allCases.first(where: { $0.rawValue.lowercased() == first.lowercased() }) else {
+            return nil
+        }
+        var parameters: [String: String] = [:]
+        var duration: Double?
+        var index = 1
+        while index + 1 < tokens.count {
+            let key = canonicalActionParameterKey(tokens[index])
+            let value = tokens[index + 1]
+            if key == "duration" {
+                duration = Double(value)
+            }
+            parameters[key] = value
+            index += 2
+        }
+        return (type, parameters, duration)
+    }
+
+    private static func canonicalActionParameterKey(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "assetname", "asset", "image", "texture": return "assetName"
+        case "frames": return "frames"
+        case "timeperframe", "frametime": return "timePerFrame"
+        case "colorblendfactor", "blend": return "colorBlendFactor"
+        default: return raw.lowercased()
+        }
+    }
+
+    /// Remove every node with the given name (case-insensitive) from a
+    /// scene. Used by `create sprite` / `create shape` replace semantics.
+    static func removeExistingNodes(named name: String, from spec: inout SceneSpec) {
+        guard !name.isEmpty else { return }
+        while let existing = spec.node(named: name) {
+            guard spec.removeNode(id: existing.id) != nil else { break }
+        }
+    }
+
     private static func addNodeToParent(node: HypeNodeSpec, parentName: String, nodes: inout [HypeNodeSpec]) -> Bool {
         for i in 0..<nodes.count {
             if nodes[i].name.lowercased() == parentName.lowercased() {
