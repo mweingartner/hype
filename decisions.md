@@ -2,7 +2,7 @@
 type: decisions
 title: Hype Decisions & Guardrails
 description: Durable product-behavior and build guardrails (persistence, scripting, AI tooling, providers, runtime) — mandatory for substantive changes.
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 
 # decisions.md
@@ -148,6 +148,33 @@ document semantics.
   refuse rather than silently overwrite it with a default template.
 - Consistent with the existing "intent outranks template defaults" and "fail
   closed" guardrails in the AI and SpriteKit tooling sections above.
+
+## Sprite Gameplay Runtime Guardrails
+
+- Browse-mode sprite gameplay is play-session state, not authoring. Live
+  sprite-area scenes and globals produced by sprite dispatches live in the
+  canvas's `SpritePlaySession`s; the document is written only when a
+  persisted field changes. Playing must never dirty, autosave or
+  undo-register a stack. Leaving browse mode or the card restores the
+  authored scene; an authoring edit to a running scene drops the session
+  and wins.
+- Script results reconcile against the snapshot the dispatch started from.
+  `SceneBridge` must never stamp simulation-owned properties (position,
+  rotation, alpha, hidden, velocity, angular velocity) that the script did
+  not change, and must not rebuild the scene for spawns or removals.
+- Sprite events are dispatched one at a time per sprite area, each
+  snapshotting after the previous result was applied. Gameplay dispatches
+  use `publishesDocumentChange: false` and `progressivePublish: false`.
+- Read-only runtime lookups (status, cancel) use
+  `StackRuntimeRegistry.existingRuntime(stackID:)`; only dispatch paths may
+  call `runtime(for:)`, which replaces the runtime's document.
+- A handler's sprite-area mutation batch is flushed and reset around every
+  nested handler call and `send`, so callee and caller always see each
+  other's sprite changes.
+- Game logic shipped as samples or patterns must be plain HypeTalk that
+  passes the parser and plays headlessly under `SpriteSceneSimulator`
+  tests; new sample art must be original (no recreations of existing games'
+  characters, names or look).
 
 ## Runtime And Provider Guardrails
 

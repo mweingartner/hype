@@ -46,7 +46,11 @@ game loop.
 | R6 | Sprite events were dispatched concurrently, each with its own snapshot; a later result could overwrite an earlier one **[code]** (also observed on a leftover stack whose idle loop reverted debug edits every 2 s **[observed]**) | Lost key presses, lost score/hide updates, intermittent "doesn't work". | ✅ sprite events are serialized per sprite area; frameUpdate coalesces; repeated keyDowns of a queued key are dropped |
 | R7 | Every runtime result was also re-published through `stackRuntimeDocumentDidChange`, whose handler JSON-encodes the whole document twice (assets included) on the main thread just to discover nothing changed **[code]** | Main-thread cost per frame that grows with stack size; with idle scripts a stack burns >100 % CPU **[observed]**. | ✅ sprite-gameplay dispatches skip the redundant re-publish (the canvas already applied the result) |
 | R8 | Unchanged nodes (e.g. 400 maze walls) were fully re-applied every frame **[code]** | O(nodes) main-thread work per frame. | ✅ scene specs are `Equatable`; unchanged nodes are skipped |
-| R9 | Gameplay mutations are document edits: playing dirties the stack, and saving mid-game persists positions and spawned nodes **[code]** | A stack saved mid-game reopens mid-game. | 🟡 games are written to rebuild their level in `startGame` (idempotent `create sprite`, see H5); a true runtime/authoring split is deferred |
+| R9 | Gameplay mutations were document edits: every frame dirtied the stack, registered an undo step and triggered autosave/recovery writes of the whole SQLite package **[observed]** (samples show `fileWrapper`/`HypeSQLiteStackStore.save` on the main thread during play) | Multi-ms main-thread stalls; a stack saved mid-game reopens mid-game; Undo steps through game frames. | ✅ browse-mode sprite scene state and globals are **play-session state** on the canvas (`SpritePlaySession`); the document is written only when something persisted changes, and leaving browse mode or the card restores the authored scene |
+| R10 | Every visible statement inside a handler published the whole document to the main thread mid-handler ("progressive publish"), where `MainContentView` JSON-encoded the document twice to compare it **[observed]** | A 20-sprite frameUpdate took **~1350 ms** **[observed]**. | ✅ gameplay dispatches don't publish mid-handler (`progressivePublish: false`) |
+| R11 | The runtime-status refresh (fired at the start and end of every dispatch) called `runtime(for:)`, which **replaced the running dispatch's document** with the authored one **[code]** | Lost updates; forced the expensive merge every frame. | ✅ read-only `existingRuntime(stackID:)` for status and cancel |
+| R12 | `PaintLayer.isEmpty` scanned the 800×600 RGBA bitmap byte-by-byte through a generic iterator on every canvas redraw **[observed]** | Tens of ms per redraw while playing. | ✅ word-wise scan; gameplay results that changed nothing persisted no longer redraw the card |
+| R13 | Every handler call, function call and even built-in call (`min()` first checks for a user handler) hashed each script on the path for the parse cache **[observed]** | Gearworks Climb frame: **59 ms** in a debug build. | ✅ MRU identity fast path → **13.5 ms** |
 
 ## 2. HypeTalk surface
 
@@ -59,7 +63,13 @@ game loop.
 | H5 | `create sprite "x"` with an existing name created a duplicate that no reference could reach **[code][test]** | Restarting a level leaks unreachable duplicates. | ✅ `create sprite/shape` replaces an existing node of the same name (fresh node) — level setup is idempotent |
 | H6 | No script control over a node's physics body shape / removal **[code]** | Spawned sprites get a default body that falls and collides with everything. | ✅ `set the physics of sprite "x" to "circle"/"rect"/"none"/"edge"` |
 | H7 | Velocity is SpriteKit-style (+Y up) while positions are top-left (+Y down) — undocumented **[code]** | AI and humans write inverted jumps. | ✅ documented prominently in the guide (not changed: would break existing stacks) |
-| H8 | Debug `runScript` had no host provider, so `choose browse tool` silently did nothing **[observed]** | Agents could not switch a stack into play mode. | ✅ runScript passes the AppKit host provider |
+| H8 | Debug `runScript` had no host provider, so `choose browse tool` silently did nothing **[observed]** | Agents could not switch a stack into play mode. | ✅ runScript passes the AppKit host provider; new `debug/setTool`, `debug/spriteInput`, `debug/stepSpriteFrames`, `debug/spriteState`, `debug/captureSpriteArea` |
+| H9 | **A scene (or node) script could not call its own handlers or functions** — the handler's execution context dropped the dispatch's script context, so `updatePlayer dt` silently did nothing and `tileAt(c, r)` returned empty **[test]** | Game logic could not be decomposed at all; every sample game failed until fixed. | ✅ `MessageDispatcher` passes the script context into each handler |
+| H10 | **Sprite changes made inside a called handler were lost**: the caller's cached sprite-area batch was flushed over the callee's result, and the callee did not see the caller's pending changes **[test]** | `showBanner`, `placePlayer` and similar helpers appeared to do nothing. | ✅ batch flushed/reset around handler calls and `send`; fuzz relation "inline == called handler" |
+| H11 | `create shape "x" with type circle` ignored the type (`type` lexes as a command keyword) **[test]** | Circles came out as rectangles. | ✅ parser accepts the keyword |
+| H12 | No millisecond clock (`the milliseconds` returned empty) **[observed]** | Timing code broke silently. | ✅ `the milliseconds` / `milliseconds()` |
+| H13 | Runtime errors report the handler's first line, not the failing statement's line **[observed]** | Slower debugging. | ⏭ deferred |
+| H14 | A one-line `if … then stmt` followed by an `else` line binds the `else` to the one-line `if` (HyperTalk semantics) and `by`/`last`/`next` are reserved **[observed]** — both bit the sample games | Silent logic errors in AI- and human-written games. | ✅ documented as gotchas in the guide and the `arcade_games` skill |
 
 ## 3. Assets
 
@@ -67,6 +77,7 @@ game loop.
 |---|-----|--------|
 | A1 | Image generation (`generate_sprite_asset`, OpenAI) works for single sprites; there is no HypeTalk command (AI-tool only). | Accepted: generation is a paid, authoring-time side effect and stays an AI/authoring tool. |
 | A2 | 3D models (Meshy) can only be shown in Scene3D parts — **no path from a 3D model to a 2D sprite** **[code]**. | ✅ new `render_3d_model_to_sprite` AI tool renders a model asset off-screen (SceneKit) to transparent PNG sprite assets, optionally as N-frame turntables. |
+| A6 | The AI had no way to check that a game it wrote actually plays. | ✅ new `simulate_sprite_scene` tool (headless `SpriteSceneSimulator`): messages, held keys, N frames → errors, positions, labels, globals. |
 | A3 | Sprite-sheet slices / animation clips exist in the repository model but the runtime ignores them **[code]**. | ⏭ deferred; frame animation works with per-frame assets + `set the image`. |
 | A4 | Generated 1024 px images placed with `create sprite … with asset` render at native size **[code]**. | 🟡 guide tells authors to set width/height; samples do. |
 | A5 | Chroma key isn't applied to sprite textures **[code]**. | 🟡 generation requests transparent backgrounds; noted in guide. |
@@ -100,11 +111,27 @@ are parser-validated references.
   (R3), new nodes had no live physics (R5), no overlap test for blast radius
   without bodies (H4).
 
+## Measured result
+
+Debug build, MacBook, driving frames through the real app pipeline with
+`debug/stepSpriteFrames` (canvas queue → runtime → reconcile):
+
+| Scene | Before | After |
+|---|---|---|
+| 409-node maze testbed + 20 scripted movers | ~1350 ms / frameUpdate | ~17 ms |
+| Lantern Maze (4 enemy AIs, grid movement) | — (scripts could not call handlers) | ~18 ms |
+| Gearworks Climb (kinematics, cogs) | — | ~13.5 ms |
+| Skyshield (spawning, trails, blasts) | — | ~14 ms |
+
+The deployed app is an optimized (release) build, so these are upper bounds.
+
 ## Remaining work (follow-up PRs)
 
-1. Runtime/authoring split for sprite scenes (R9): run browse-mode gameplay
-   on a session copy of the scene and never mark the document edited.
-2. Polyphonic SFX channel and procedural "chiptune" effects (S1).
-3. Sprite-sheet slice / clip playback in `SceneBridge` (A3).
-4. Serialize *all* runtime dispatch sources (idle, timers, buttons) against
-   sprite dispatch, not just sprite events (R6 residual).
+1. Polyphonic SFX channel and procedural "chiptune" effects (S1).
+2. Sprite-sheet slice / clip playback in `SceneBridge` (A3).
+3. Serialize *all* runtime dispatch sources (idle, timers, `send … in`)
+   against sprite dispatch, not just sprite events (R6 residual).
+4. Statement-accurate line numbers in runtime errors (H13).
+5. A progressive publish from a non-gameplay handler still overwrites an
+   authoring sync that lands while it waits (pre-existing; gameplay
+   dispatches are exempt).

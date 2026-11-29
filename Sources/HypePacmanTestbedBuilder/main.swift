@@ -89,7 +89,38 @@ private func write(_ document: HypeDocument, to url: URL) throws {
 let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
 let arguments = Array(CommandLine.arguments.dropFirst())
 
-if arguments.first == "--arcade" {
+if arguments.first == "--art-studio", arguments.count > 1 {
+    // An empty, agent-owned scratch stack for generating sample art with
+    // Hype's image and 3D tools (Meshy opted in for this stack only).
+    var studio = HypeDocument.newDocument(
+        name: "test arcade art studio",
+        deploymentTargets: .macOSDefault(selectionPromptAcknowledged: true)
+    )
+    studio.stack.meshyEnabled = true
+    let url = URL(fileURLWithPath: arguments[1], relativeTo: workingDirectory)
+    if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    try write(studio, to: url)
+    print("Wrote \(url.path)")
+} else if arguments.first == "--art-manifest" {
+    // One JSON object per image to generate with `generate_sprite_asset`:
+    // the PNG file name the --arcade build looks for, and its prompt.
+    var entries: [[String: String]] = []
+    for game in ArcadeSampleGame.allCases {
+        for spec in ArcadeSampleStacks.artSpecs(for: game) {
+            if spec.tilePrompts.isEmpty {
+                entries.append(["game": game.rawValue, "file": "\(spec.name).png", "prompt": spec.prompt,
+                                "size": "\(spec.width)x\(spec.height)"])
+            } else {
+                for (index, prompt) in spec.tilePrompts.enumerated() {
+                    entries.append(["game": game.rawValue, "file": "\(spec.name)_\(index).png", "prompt": prompt,
+                                    "size": "\(spec.height)x\(spec.height)"])
+                }
+            }
+        }
+    }
+    let json = try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .sortedKeys])
+    print(String(decoding: json, as: UTF8.self))
+} else if arguments.first == "--arcade" {
     // `HypePacmanTestbedBuilder --arcade [outputDir] [--assets dir]`
     // writes the three arcade sample stacks. Art comes from `<assets
     // dir>/<asset name>.png` (images generated with Hype's image tools;

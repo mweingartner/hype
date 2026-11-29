@@ -59,7 +59,11 @@ public enum LanternMazeSample {
         ArcadeArtSpec(name: "lm_lantern", width: 22, height: 22,
                       prompt: "Small brass paper lantern glowing warm orange, 2D arcade game power-up icon, transparent background"),
         ArcadeArtSpec(name: "lm_maze_tiles", width: 64, height: 32,
-                      prompt: "Two square 2D game tiles side by side: left a deep indigo stone maze wall block with glowing cyan edges, right a thin pink energy gate bar, top-down arcade style"),
+                      prompt: "Maze tile sheet: wall block and gate bar",
+                      tilePrompts: [
+                          "Single square top-down game tile filling the whole image: deep indigo mossy stone block with softly glowing cyan rune edges, seamless flat arcade style, no border margin",
+                          "Single square top-down game tile: a thin glowing pink magic gate bar running horizontally across the middle on a fully transparent background, arcade style",
+                      ]),
     ]
 
     /// Tile-map data: 0 = wall, 1 = pen door, -1 = empty.

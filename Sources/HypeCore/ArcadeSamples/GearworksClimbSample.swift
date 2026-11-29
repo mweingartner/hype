@@ -55,7 +55,12 @@ public enum GearworksClimbSample {
         ArcadeArtSpec(name: "gc_furnace", width: 40, height: 40,
                       prompt: "Small iron furnace with glowing orange fire behind a grate, 2D platformer game prop, transparent background"),
         ArcadeArtSpec(name: "gc_level_tiles", width: 120, height: 40,
-                      prompt: "Three square 40px 2D platformer tiles side by side: a red riveted steel girder occupying the top third of the tile, a brass ladder segment, and the same girder with the ladder behind it, flat game art"),
+                      prompt: "Platformer tile sheet: girder, ladder, girder over ladder",
+                      tilePrompts: [
+                          "Single square 2D platformer tile: a red riveted steel girder beam filling only the TOP third of the image, the rest fully transparent, flat side-view game art",
+                          "Single square 2D platformer tile: a vertical brass ladder segment with two rails and four rungs filling the image height, transparent background, flat side-view game art",
+                          "Single square 2D platformer tile: a red riveted steel girder beam across the top third with a vertical brass ladder behind it running the full height, transparent background, flat side-view game art",
+                      ]),
     ]
 
     /// Tile-map data: 0 girder, 1 ladder, 2 girder with ladder, -1 empty.

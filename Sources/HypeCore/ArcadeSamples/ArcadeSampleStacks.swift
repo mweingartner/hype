@@ -61,12 +61,18 @@ public struct ArcadeArtSpec: Sendable {
     public var width: Int
     public var height: Int
     public var prompt: String
+    /// For tile sheets (`*_tiles`, one row of square tiles): one prompt per
+    /// tile. Each tile is generated on its own (`<name>_<index>.png`) and
+    /// the builder composes the sheet, because image models do not lay
+    /// out exact tile grids reliably.
+    public var tilePrompts: [String]
 
-    public init(name: String, width: Int, height: Int, prompt: String) {
+    public init(name: String, width: Int, height: Int, prompt: String, tilePrompts: [String] = []) {
         self.name = name
         self.width = width
         self.height = height
         self.prompt = prompt
+        self.tilePrompts = tilePrompts
     }
 }
 
@@ -284,8 +290,17 @@ public enum ArcadeSampleStacks {
         var data: Data?
         var generated = false
         if let assetDirectory {
+            if isSheet, !spec.tilePrompts.isEmpty {
+                let tiles = spec.tilePrompts.indices.compactMap {
+                    try? Data(contentsOf: assetDirectory.appendingPathComponent("\(spec.name)_\($0).png"))
+                }
+                if tiles.count == spec.tilePrompts.count {
+                    data = composedTileSheet(tiles, tileSize: spec.height)
+                    generated = data != nil
+                }
+            }
             let url = assetDirectory.appendingPathComponent("\(spec.name).png")
-            if let bytes = try? Data(contentsOf: url) {
+            if data == nil, let bytes = try? Data(contentsOf: url) {
                 data = scaledPNG(bytes, width: spec.width, height: spec.height)
                 generated = data != nil
             }
@@ -347,6 +362,37 @@ public enum ArcadeSampleStacks {
         guard let scaled = context.makeImage() else { return nil }
         let rep = NSBitmapImageRep(cgImage: scaled)
         return rep.representation(using: .png, properties: [:])
+        #else
+        return nil
+        #endif
+    }
+
+    /// Lay square tile images out left to right, each scaled to `tileSize`.
+    public static func composedTileSheet(_ tiles: [Data], tileSize: Int) -> Data? {
+        #if canImport(AppKit) && canImport(ImageIO)
+        guard !tiles.isEmpty,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: tileSize * tiles.count,
+                height: tileSize,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        context.interpolationQuality = .high
+        for (index, tile) in tiles.enumerated() {
+            guard let source = CGImageSourceCreateWithData(tile as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                return nil
+            }
+            context.draw(image, in: CGRect(x: index * tileSize, y: 0, width: tileSize, height: tileSize))
+        }
+        guard let sheet = context.makeImage() else { return nil }
+        return NSBitmapImageRep(cgImage: sheet).representation(using: .png, properties: [:])
         #else
         return nil
         #endif
