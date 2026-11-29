@@ -2,7 +2,7 @@
 type: reference
 title: HypeTalk LLM Context
 description: HypeTalk language reference distilled for LLM context — syntax, commands, control flow, chunks, and Hype extensions.
-updated: 2026-11-27
+updated: 2026-11-28
 ---
 
 # HypeTalk Language Reference — LLM Context Prompt
@@ -139,7 +139,7 @@ put the length of "hello" into len        -- 5
 
 ## Functions
 
-`length(x)`, `offset(needle, haystack)`, `random(max)`, `abs(x)`, `round(x)` (exact .5 rounds to even), `trunc(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan(x)`, `exp(x)`, `ln(x)`, `log2(x)`, `min(a,b,...)`, `max(a,b,...)`, `average(a,b,...)` (any argument may be a comma list), `annuity(r,n)`, `compound(r,n)`, `charToNum(c)`, `numToChar(n)`, `value(expr)`
+`keyIsDown(key)` (held key in a browse-mode sprite scene: "left", "space", "a"…), `intersect(obj1, obj2)` (bounding boxes overlap; sprites by reference or name, parts by rect), `length(x)`, `offset(needle, haystack)`, `random(max)`, `abs(x)`, `round(x)` (exact .5 rounds to even), `trunc(x)`, `sqrt(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `atan(x)`, `exp(x)`, `ln(x)`, `log2(x)`, `min(a,b,...)`, `max(a,b,...)`, `average(a,b,...)` (any argument may be a comma list), `annuity(r,n)`, `compound(r,n)`, `charToNum(c)`, `numToChar(n)`, `value(expr)`
 
 ## Operators
 
@@ -379,6 +379,8 @@ set the alpha of sprite "player" to 0.5
 set the xScale of sprite "player" to 2.0
 set the hidden of sprite "enemy" to true
 set the zPosition of sprite "player" to 10
+set the image of sprite "player" to "hero_walk_2"   -- texture swap (alias texture); unknown asset = error
+set the physics of sprite "rock" to "circle"        -- none | rect | circle | texture | edge
 put the loc of sprite "player" into pos
 put item 1 of pos into xPos
 put item 2 of pos into yPos
@@ -416,6 +418,36 @@ create joint "rope" type pin from sprite "a" to sprite "b"
 create physicsfield "wind" type linearGravity strength 5 direction 1,0
 constrain sprite "enemy" distance 50 to 200 from sprite "player"
 ```
+
+### Arcade Games
+One scene script owns the game; split it into handlers and functions in that
+script and call them. `create sprite "x"` again replaces the node named x.
+```
+on sceneDidLoad     -- reset globals, build the level, show a title label
+on keyDown k        -- one-shot actions: start, jump, fire, pause
+on mouseDown        -- clicks; the mouseLoc is the scene point
+on frameUpdate dt
+  global gState
+  put min(dt, 0.05) into dt         -- cap, then scale speeds (px/s) by dt
+  if gState is "play" then
+    updatePlayer dt                 -- polls keyIsDown("left") every frame
+    updateEnemies dt
+  end if
+end frameUpdate
+```
+- State machine in a global: title → ready → play → dying/cleared → over.
+- Prefer scripted kinematics (own x/y/vy globals + `set the loc`) for players
+  and enemies; SpriteKit velocity is +y up while positions are +y down.
+- Spawned objects: serial-numbered names, one line per object
+  (`name,x,y,vx,vy`) in a global list rebuilt each frame, `remove sprite` when done.
+- Overlap with `intersect(sprite "a", sprite "b")`; animate with `set the image`.
+- `the keysDown` lists held keys; `the milliseconds` is a ms clock.
+- Gotchas: an `else` after a one-line `if … then stmt` binds to that `if` —
+  use block ifs. Reserved words (by, last, next, item, line, key, …) are not
+  variable names.
+- Verify with the `simulate_sprite_scene` tool before claiming a game works.
+  Art: `generate_sprite_asset` (transparent) or `render_3d_model_to_sprite`.
+  References: the Lantern Maze, Gearworks Climb and Skyshield sample stacks.
 
 ### Camera
 ```
@@ -572,28 +604,22 @@ end idle
 Treat any request that touches a sprite area, scene, or sprite node as
 SpriteKit scene authoring first, not as generic part scripting.
 
-For SpriteKit motion, bouncing, gravity, and collisions, prefer native physics
-bodies, restitution, velocity, and actions. Do not simulate those with `on
-idle` or `on frameUpdate` unless the user explicitly asks for custom scripted
-movement.
+For physics toys (bouncing balls, stacking, ragdolls) prefer native physics
+bodies, restitution, velocity, and actions. For arcade games (maze chases,
+platformers, shooters) script the motion in `on frameUpdate dt` — it is
+deterministic, frame-rate independent, and testable with
+`simulate_sprite_scene`. Use `on idle` only for slow non-game state.
 
-If a SpriteKit request needs input handling, use handlers like `keyDown`,
-`keyUp`, `beginContact`, or `endContact` to adjust physics state or actions
-instead of moving sprites by hand every frame.
-
-**Keyboard-controlled physics sprite:**
+**Smooth keyboard movement (poll held keys every frame):**
 ```
-on keyDown
-  if the key is "w" then set the velocity of sprite "player" to "0,220"
-  if the key is "s" then set the velocity of sprite "player" to "0,-220"
-  if the key is "a" then set the velocity of sprite "player" to "-220,0"
-  if the key is "d" then set the velocity of sprite "player" to "220,0"
-end keyDown
-
-on keyUp
-  set the velocity of sprite "player" to "0,0"
-end keyUp
+on frameUpdate dt
+  put the loc of sprite "player" into p
+  if keyIsDown("left") or keyIsDown("a") then subtract 220 * dt from item 1 of p
+  if keyIsDown("right") or keyIsDown("d") then add 220 * dt to item 1 of p
+  set the loc of sprite "player" to p
+end frameUpdate
 ```
+`keyDown`/`keyUp` are for one-shot actions (jump, fire); they auto-repeat while held.
 
 **Score tracking:**
 ```

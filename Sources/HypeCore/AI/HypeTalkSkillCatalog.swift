@@ -11,6 +11,7 @@ public enum HypeTalkSkillID: String, Codable, CaseIterable, Sendable, Hashable, 
     case debuggingFlow = "debugging_flow"
     case styleReuseReadability = "style_reuse_readability"
     case turtleGraphics = "turtle_graphics"
+    case arcadeGames = "arcade_games"
 
     public var id: String { rawValue }
 }
@@ -152,6 +153,14 @@ public struct HypeTalkSkillCatalog: Sendable {
             supportedScopes: ["part", "card", "background", "stack"],
             relatedTools: ["draw_with_turtle", "get_card_parts", "check_script"]
         ),
+        HypeTalkSkillDescriptor(
+            id: .arcadeGames,
+            title: "Arcade Games",
+            summary: "Build playable arcade games in a sprite scene: a frame-rate-independent loop, a state machine, held-key input, grid or kinematic movement, enemy AI, spawning, lives, levels, generated art, and headless play-testing.",
+            triggers: ["arcade", "game", "maze", "platformer", "shooter", "missile", "enemy ai", "lives", "levels", "frameUpdate loop"],
+            supportedScopes: ["scene", "spriteArea"],
+            relatedTools: ["set_scene_script", "simulate_sprite_scene", "generate_sprite_asset", "render_3d_model_to_sprite", "create_tilemap", "check_script"]
+        ),
     ]
 
     public static let patterns: [HypeTalkPattern] = [
@@ -270,6 +279,140 @@ public struct HypeTalkSkillCatalog: Sendable {
                 "The square is one repeat-driven trail (one `.freeform` part); each `circle` call emits its own part immediately without moving the turtle.",
                 "The same commands run unchanged through the `draw_with_turtle` AI tool -- pass the body without the `on mouseUp`/`end mouseUp` wrapper.",
             ]
+        ),
+        HypeTalkPattern(
+            id: "arcade-game-loop",
+            skillID: .arcadeGames,
+            title: "Game loop with a state machine",
+            summary: "Scene-script skeleton: title/ready/play/over states, dt-scaled frameUpdate, edge-triggered keys, restartable level setup.",
+            script: """
+            on sceneDidLoad
+              global gState
+              put "title" into gState
+              set the text of label "banner" to "Press Space to start"
+            end sceneDidLoad
+
+            on keyDown k
+              global gState
+              if k is "space" and (gState is "title" or gState is "over") then startGame
+            end keyDown
+
+            on startGame
+              global gState, gScore, gLives, gTime
+              put 0 into gScore
+              put 3 into gLives
+              buildLevel
+              put "ready" into gState
+              put 1.5 into gTime
+              set the text of label "banner" to "READY"
+            end startGame
+
+            on buildLevel
+              -- create sprite replaces a node of the same name, so this is safe to rerun
+              repeat with i = 1 to 5
+                create sprite ("coin_" & i) with asset "coin"
+                set the size of sprite ("coin_" & i) to "16,16"
+                set the loc of sprite ("coin_" & i) to (60 * i) & ",120"
+              end repeat
+            end buildLevel
+
+            on frameUpdate dt
+              global gState, gTime
+              put min(dt, 0.05) into dt
+              if gState is "play" then
+                updatePlayer dt
+              else if gState is "ready" then
+                subtract dt from gTime
+                if gTime <= 0 then
+                  put "play" into gState
+                  set the text of label "banner" to empty
+                end if
+              end if
+            end frameUpdate
+
+            on updatePlayer dt
+              global gScore
+              put the loc of sprite "player" into p
+              if keyIsDown("left") then subtract 200 * dt from item 1 of p
+              if keyIsDown("right") then add 200 * dt to item 1 of p
+              set the loc of sprite "player" to p
+              repeat with i = 1 to 5
+                if intersect(sprite "player", sprite ("coin_" & i)) then
+                  remove sprite ("coin_" & i)
+                  add 10 to gScore
+                end if
+              end repeat
+            end updatePlayer
+            """,
+            notes: [
+                "Speeds are px/second times dt, so the game plays the same at any frame rate.",
+                "keyDown is for one-shot actions; movement polls keyIsDown every frame.",
+                "Verify with simulate_sprite_scene send_first \"sceneDidLoad,keyDown:space\" hold_keys \"right\".",
+            ]
+        ),
+        HypeTalkPattern(
+            id: "arcade-kinematic-jump",
+            skillID: .arcadeGames,
+            title: "Kinematic gravity, jump and landing",
+            summary: "Platformer movement without SpriteKit physics: vertical speed in a global, gravity added each frame, landing on a floor line.",
+            script: """
+            on updateJumper dt
+              global gX, gY, gVY, gOnGround, gJumpPressed
+              -- y grows downward: gravity ADDS to gVY, a jump makes it negative
+              if gOnGround and gJumpPressed then
+                put -460 into gVY
+                put false into gOnGround
+              end if
+              put false into gJumpPressed
+              if not gOnGround then
+                put min(700, gVY + 1500 * dt) into gVY
+                add gVY * dt to gY
+                if gY >= 400 then
+                  put 400 into gY
+                  put 0 into gVY
+                  put true into gOnGround
+                end if
+              end if
+              set the loc of sprite "jumper" to gX & "," & (gY - 16)
+            end updateJumper
+            """,
+            notes: ["Set gJumpPressed to true from `on keyDown k` when k is \"space\".", "For several platforms, keep them as lines \"y,x1,x2\" and land on the first one crossed this frame."]
+        ),
+        HypeTalkPattern(
+            id: "arcade-spawn-list",
+            skillID: .arcadeGames,
+            title: "Spawning, moving and removing many objects",
+            summary: "Track runtime-created sprites as lines in a global list; rebuild the list each frame and remove finished sprites.",
+            script: """
+            on fireShot fromX, fromY
+              global gShots, gSerial
+              add 1 to gSerial
+              put "shot_" & gSerial into nm
+              create sprite nm with asset "shot"
+              set the size of sprite nm to "6,12"
+              set the loc of sprite nm to fromX & "," & fromY
+              put nm & "," & fromX & "," & fromY & ",0,-400" & return after gShots
+            end fireShot
+
+            on updateShots dt
+              global gShots
+              put empty into kept
+              repeat for each line s in gShots
+                if s is empty then next repeat
+                put item 1 of s into nm
+                put item 2 of s + item 4 of s * dt into sx
+                put item 3 of s + item 5 of s * dt into sy
+                if sy < -20 then
+                  remove sprite nm
+                else
+                  set the loc of sprite nm to sx & "," & sy
+                  put nm & "," & sx & "," & sy & "," & item 4 of s & "," & item 5 of s & return after kept
+                end if
+              end repeat
+              put kept into gShots
+            end updateShots
+            """,
+            notes: ["Each spawn attaches one node incrementally; nothing else in the scene is rebuilt.", "Use a serial number in names so every object is addressable."]
         ),
     ]
 
@@ -539,6 +682,20 @@ public struct HypeTalkSkillCatalog: Sendable {
                 "Use readable names, short handlers, and comments for non-obvious logic.",
                 "Avoid duplicated object scripts; extract repeated behavior into a custom handler.",
             ]
+        case .arcadeGames:
+            return [
+                "One scene script owns the game; decompose it into handlers and functions in that script (they can call each other). on sceneDidLoad resets, on frameUpdate dt runs the loop, on keyDown/mouseDown handle one-shot actions.",
+                "Keep a state machine in a global (title, ready, play, dying, cleared, over) and only move things while playing; show state with label nodes.",
+                "Cap dt (put min(dt, 0.05) into dt) and scale every speed by it. Poll keyIsDown(\"left\") etc. for movement; keyDown auto-repeats.",
+                "Prefer scripted kinematics (your own x/y/vy globals + set the loc) for players and enemies: deterministic and testable with simulate_sprite_scene. SpriteKit velocity is +y up; positions are +y down.",
+                "Grid games (maze chase): move between tile centres, decide turns only on a centre, buffer the requested direction, store the maze as lines of a global and read it with char c of line r. Enemy AI: at each junction pick the open non-reversing direction closest to a per-enemy target tile (chase, ambush ahead, wander, retreat); add scatter/chase phases and a frightened mode.",
+                "Platformers: gravity adds to vy each frame, land on the first platform surface crossed this frame, ladders switch to a climb state, falls over a height are fatal.",
+                "Spawned objects (shots, enemies, explosions): unique names with a serial number, one line per object in a global list, rebuilt every frame; remove sprite when done. create sprite with an existing name replaces it.",
+                "Overlap: intersect(sprite \"a\", sprite \"b\") or a squared-distance check. Animation: set the image of sprite to swap frames; xScale -1 to face left.",
+                "Gotchas: an else after a one-line if binds to that if (use block ifs); reserved words such as by, last, next, item, line, key are not variable names.",
+                "Art: generate_sprite_asset with a transparent background, then set the size to game scale; render_3d_model_to_sprite turns a 3D model into sprites (frames for a turntable).",
+                "Before claiming the game works, run simulate_sprite_scene (send_first \"sceneDidLoad,keyDown:space\", hold_keys, watch_nodes) and fix every runtime error. Reference stacks: Lantern Maze, Gearworks Climb, Skyshield.",
+            ]
         case .turtleGraphics:
             return [
                 "Use the same turtle vocabulary (forward/back, right/left, setHeading, setPos, home, penUp/penDown, setPenColor/setPenWidth, setFillColor, beginFill/endFill, circle, arc, dot, clean/clearScreen, reset turtle) in HypeTalk and in the draw_with_turtle tool -- one engine behind both surfaces, so scripted and AI-drawn output are equivalent.",
@@ -555,6 +712,10 @@ public struct HypeTalkSkillCatalog: Sendable {
         }
         if lowerIntent.contains("sprite") || lowerIntent.contains("scene") || lowerIntent.contains("physics") {
             result.append(.spriteSceneScripting)
+        }
+        if lowerIntent.contains("game") || lowerIntent.contains("arcade") || lowerIntent.contains("platformer")
+            || lowerIntent.contains("maze") || lowerIntent.contains("shooter") || lowerIntent.contains("enemy") {
+            result.append(.arcadeGames)
         }
         if lowerIntent.contains("layout") || lowerIntent.contains("position") || lowerIntent.contains("property") {
             result.append(.layoutScripting)

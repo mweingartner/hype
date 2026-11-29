@@ -141,3 +141,79 @@ struct ArcadeToolExecutorTests {
         #expect(missing == "Error: model_asset_name and asset_name are required")
     }
 }
+
+@Suite("Arcade game AI guidance")
+struct ArcadeGuidanceTests {
+    @Test("the arcade_games skill is discoverable and recommended for game requests")
+    func skillDiscoverable() {
+        let guide = HypeTalkSkillCatalog.guide(for: "arcade_games", detailLevel: "full")
+        #expect(guide.contains("simulate_sprite_scene"))
+        #expect(guide.contains("keyIsDown"))
+        #expect(guide.contains("arcade-game-loop"))
+        #expect(guide.contains("render_3d_model_to_sprite"))
+        #expect(HypeTalkSkillCatalog.descriptor(for: "platformer")?.id == .arcadeGames)
+    }
+
+    @Test("the guide teaches the arcade loop, held keys, overlap, texture swap and the play-test tool")
+    func guideCoversArcade() {
+        let text = HypeTalkGuide.llmContext
+        for needle in [
+            "## Arcade games in a sprite scene", "keyIsDown(\"left\")", "the keysDown", "intersect(sprite",
+            "set the image of sprite", "set the physics of sprite", "simulate_sprite_scene",
+            "render_3d_model_to_sprite", "the milliseconds", "One-line `if … then stmt` followed by an `else` line",
+        ] {
+            #expect(text.contains(needle), "guide is missing \(needle)")
+        }
+        // The old keyDown-sets-velocity movement pattern is gone.
+        #expect(!text.contains("**Keyboard-controlled physics sprite:**"))
+    }
+
+    @Test("every arcade pattern runs in a sprite scene without a runtime error")
+    func patternsRun() async throws {
+        for pattern in HypeTalkSkillCatalog.patterns where pattern.skillID == .arcadeGames {
+            var document = HypeDocument.newDocument(name: "pattern")
+            let cardId = document.sortedCards[0].id
+            document.assetRepository.assets += ["coin", "shot"].map { Asset(name: $0, data: Data([1]), width: 8, height: 8) }
+            var area = Part(partType: .spriteArea, cardId: cardId, name: "g", left: 0, top: 0, width: 400, height: 400)
+            var spec = SpriteAreaSpec(defaultSceneNamed: "main", fallbackSize: SizeSpec(width: 400, height: 400))
+            var scene = try #require(spec.activeScene)
+            scene.script = pattern.script
+            var banner = HypeNodeSpec(name: "banner", nodeType: .label)
+            banner.text = ""
+            scene.nodes = [
+                HypeNodeSpec(name: "player", nodeType: .sprite, position: PointSpec(x: 50, y: 120), size: SizeSpec(width: 16, height: 16)),
+                HypeNodeSpec(name: "jumper", nodeType: .sprite, size: SizeSpec(width: 16, height: 32)),
+                banner,
+            ]
+            spec.setActiveScene(scene)
+            area.setSpriteAreaSpec(spec)
+            document.addPart(area)
+            var sim = try #require(SpriteSceneSimulator(document: document, spriteAreaName: "g"))
+            switch pattern.id {
+            case "arcade-game-loop":
+                await sim.send("sceneDidLoad")
+                await sim.send("keyDown", params: ["space"])
+                await sim.runFrames(120, holding: ["right"])
+                #expect(sim.global("gState") == "play")
+                #expect((Int(sim.global("gScore") ?? "") ?? 0) >= 10, "the player collects a coin")
+            case "arcade-kinematic-jump":
+                sim.updateScene { $0.script += "\non setUpJump\n  global gX, gY, gVY, gOnGround, gJumpPressed\n  put 100 into gX\n  put 400 into gY\n  put 0 into gVY\n  put true into gOnGround\n  put true into gJumpPressed\nend setUpJump\non frameUpdate dt\n  updateJumper dt\nend frameUpdate\n" }
+                await sim.send("setUpJump")
+                await sim.runFrames(12)
+                #expect((Double(sim.global("gY") ?? "") ?? 400) < 360, "the jumper rises")
+                await sim.runFrames(80)
+                #expect(sim.global("gY") == "400" && sim.global("gOnGround") == "true", "and lands")
+            case "arcade-spawn-list":
+                sim.updateScene { $0.script += "\non frameUpdate dt\n  updateShots dt\nend frameUpdate\n" }
+                await sim.send("fireShot", params: ["100", "300"])
+                #expect(sim.node(named: "shot_1") != nil)
+                await sim.runFrames(70)
+                #expect(sim.node(named: "shot_1") == nil, "off-screen shots are removed")
+                #expect((sim.global("gShots") ?? "x").isEmpty)
+            default:
+                Issue.record("untested arcade pattern \(pattern.id)")
+            }
+            #expect(sim.errors.isEmpty, "\(pattern.id): \(sim.errors.map(\.message))")
+        }
+    }
+}
