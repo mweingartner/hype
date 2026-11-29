@@ -125,6 +125,15 @@ Debug build, MacBook, driving frames through the real app pipeline with
 
 The deployed app is an optimized (release) build, so these are upper bounds.
 
+## The three sample games
+
+Captured from the running app with `debug/captureSpriteArea` while
+driving input through `debug/spriteInput` / `debug/stepSpriteFrames`:
+
+| Lantern Maze | Gearworks Climb | Skyshield |
+|---|---|---|
+| ![Lantern Maze](images/arcade/lantern-maze.png) | ![Gearworks Climb](images/arcade/gearworks-climb.png) | ![Skyshield](images/arcade/skyshield.png) |
+
 ## Remaining work (follow-up PRs)
 
 1. Polyphonic SFX channel and procedural "chiptune" effects (S1).
