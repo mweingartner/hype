@@ -708,10 +708,15 @@ final class HypeDebugServer: @unchecked Sendable {
                 }
                 let frames = max(1, min(600, (params["frames"] as? NSNumber)?.intValue ?? 60))
                 let dt = max(1.0 / 240, min(0.1, (params["dt"] as? NSNumber)?.doubleValue ?? 1.0 / 60))
+                let holdKeys = ((params["keys"] as? String) ?? "")
+                    .split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
                 return jsonRPCResult(id: id, result: await canvas.debugStepSpriteFrames(
                     area: params["area"] as? String,
                     frames: frames,
-                    dt: dt
+                    dt: dt,
+                    holdKeys: holdKeys
                 ))
             case "debug/spriteState":
                 guard let canvas = findLiveCardCanvas(forStackId: activeDebugDocument()?.stack.id) else {

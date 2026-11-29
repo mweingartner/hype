@@ -7640,7 +7640,7 @@ extension CardCanvasNSView {
     /// each to finish. For automated play-testing when the window is not
     /// on screen (SpriteKit only ticks visible views). SpriteKit physics
     /// and actions do not advance; scripted motion does.
-    func debugStepSpriteFrames(area: String?, frames: Int, dt: Double) async -> [String: Any] {
+    func debugStepSpriteFrames(area: String?, frames: Int, dt: Double, holdKeys: [String] = []) async -> [String: Any] {
         guard let partId = debugSpriteAreaId(named: area),
               let scene = spriteScenes[partId] else {
             return ["error": "No live sprite area\(area.map { " named \"\($0)\"" } ?? ""). Is the stack in browse mode?"]
@@ -7654,6 +7654,9 @@ extension CardCanvasNSView {
                 waited += 1
             }
             guard spriteScenes[partId] === scene, !spriteDispatchIsBlocked(for: partId) else { break }
+            // Re-assert held keys every frame: an unattended window is not
+            // key, and resign-key notifications clear held-key state.
+            for key in holdKeys { SpriteKeyboardState.shared.press(key) }
             spriteScene(scene, didReceiveEvent: .frameUpdate(deltaTime: dt))
             completed += 1
         }
@@ -7662,6 +7665,7 @@ extension CardCanvasNSView {
             try? await Task.sleep(nanoseconds: 2_000_000)
             waited += 1
         }
+        for key in holdKeys { SpriteKeyboardState.shared.release(key) }
         let seconds = CACurrentMediaTime() - started
         return [
             "ok": true,
