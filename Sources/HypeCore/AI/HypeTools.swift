@@ -950,6 +950,35 @@ public struct HypeToolDefinitions {
         makeTool(name: "get_scene_diagnostics", description: "Get diagnostic information about a sprite scene including errors and warnings.", params: [
             "sprite_area_name": ("string", "Name of the sprite area", true),
         ]),
+        makeTool(name: "simulate_sprite_scene", description: """
+            Play-test a sprite scene's HypeTalk headlessly and report what happened, WITHOUT changing the stack. \
+            Sends `send_first` messages (default sceneDidLoad; e.g. "sceneDidLoad,keyDown:space,mouseDown@320,200"), \
+            then runs `frames` frameUpdates while holding `hold_keys`. Reports runtime errors, watched node positions \
+            (start -> end), label texts and globals. Use it after writing a game script to check movement, scoring, \
+            win/lose transitions and errors before telling the user it works. Scripted motion is exact; SpriteKit \
+            physics (gravity, collisions, beginContact) is not simulated.
+            """, params: [
+            "sprite_area_name": ("string", "Name of the sprite area part", true),
+            "frames": ("string", "Number of frameUpdates to run (default 120 = 2 s at 60 fps, max 3600)", false),
+            "send_first": ("string", "Comma-separated messages to send before the frames: name, name:param, or name@x,y for mouse messages. Default: sceneDidLoad", false),
+            "hold_keys": ("string", "Comma-separated keys held during the frames, as keyIsDown names (left, right, up, down, space, a, w, ...)", false),
+            "watch_nodes": ("string", "Comma-separated node names whose positions to report (when the frames start -> at the end)", false),
+            "dt": ("string", "Seconds per frame (default 0.0167)", false),
+        ]),
+        makeTool(name: "render_3d_model_to_sprite", description: """
+            Render a 3D model asset from the Asset Repository (kind model3D, e.g. from generate_3d_model_from_text) \
+            into transparent PNG sprite image assets for sprite scenes. frames > 1 renders a turntable \
+            (asset_name_1 … asset_name_N, yaw stepping 360/N) for rotation or animation frames. The model is \
+            auto-framed with an orthographic camera. Use the result with `create sprite "x" with asset "<asset_name>"` \
+            and `set the image of sprite`.
+            """, params: [
+            "model_asset_name": ("string", "Name of the 3D model asset to render", true),
+            "asset_name": ("string", "Name for the new sprite image asset (frames get _1, _2, … suffixes)", true),
+            "size": ("string", "Square pixel size, 16-1024 (default 256). Render near the in-game size.", false),
+            "yaw": ("string", "Turn around the vertical axis in degrees (default 30)", false),
+            "pitch": ("string", "Tilt in degrees; negative looks down on the model (default -15)", false),
+            "frames": ("string", "Number of turntable frames, 1-16 (default 1)", false),
+        ]),
         makeTool(name: "list_repository_assets", description: "List all assets in the stack's Asset Repository, including image, audio, video, and 3D model assets.", params: [:]),
         makeTool(name: "get_repository_asset", description: "Get metadata for one Asset Repository asset without returning the binary payload. Use this to verify imported assets by name, kind, MIME type, byte count, hash, dimensions, and tags.", params: [
             "name": ("string", "Exact Asset Repository asset name", true),
@@ -2261,6 +2290,8 @@ public struct HypeToolDefinitions {
             "apply_scene_diff",
             "capture_scene_snapshot",
             "get_scene_diagnostics",
+            "simulate_sprite_scene",
+            "render_3d_model_to_sprite",
             // Node creators (one per node type)
             "add_sprite_to_scene",
             "add_label_to_scene",
@@ -2451,6 +2482,7 @@ public struct HypeToolDefinitions {
             "list_3d_models",
             "remesh_3d_model",
             "retexture_3d_model",
+            "render_3d_model_to_sprite",
         ])
         return allowed.contains($0.function.name)
     }
