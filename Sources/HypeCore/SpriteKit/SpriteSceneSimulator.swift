@@ -80,6 +80,17 @@ public struct SpriteSceneSimulator: Sendable {
         return document.scriptGlobals.first(where: { $0.key.lowercased() == key })?.value
     }
 
+    /// Edit the active scene in place (tests use this to add helper
+    /// handlers to the scene script).
+    public mutating func updateScene(_ transform: (inout SceneSpec) -> Void) {
+        guard let index = document.parts.firstIndex(where: { $0.id == spriteAreaId }),
+              var areaSpec = document.parts[index].spriteAreaSpecModel,
+              var scene = areaSpec.activeScene else { return }
+        transform(&scene)
+        areaSpec.setActiveScene(scene)
+        document.parts[index].setSpriteAreaSpec(areaSpec)
+    }
+
     /// Send one message to the active scene (or to a node in it).
     @discardableResult
     public mutating func send(

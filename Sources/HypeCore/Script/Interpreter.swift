@@ -561,6 +561,17 @@ private final class SpriteAreaMutationBatch: @unchecked Sendable {
             document.parts[partIndex].setSpriteAreaSpec(entry.spec)
         }
     }
+
+    /// Write pending changes into `document` and forget the cache. Called
+    /// around nested dispatches (handler calls, `send`): the callee must
+    /// see the caller's pending sprite changes, and afterwards the caller
+    /// must re-read the callee's result instead of flushing its stale
+    /// cached spec over it (which silently discarded every sprite change
+    /// made by a called handler, e.g. `showBanner` or `placePlayer`).
+    func flushAndReset(to document: inout HypeDocument) {
+        flush(to: &document)
+        entries.removeAll()
+    }
 }
 
 private enum SpriteAreaMutationScope {
@@ -1151,6 +1162,7 @@ public struct Interpreter: Sendable {
         }
 
         document.scriptGlobals = env.globals
+        SpriteAreaMutationScope.current?.flushAndReset(to: &document)
         let result = await dispatcher.dispatchAsync(
             message: name,
             params: args,
@@ -1254,6 +1266,9 @@ public struct Interpreter: Sendable {
 
         var callDocument = document
         callDocument.scriptGlobals = env.globals
+        // Let the function see the caller's pending sprite changes. (A
+        // function's document changes are not kept — only globals.)
+        SpriteAreaMutationScope.current?.flush(to: &callDocument)
         let result = await dispatcher.dispatchAsync(
             message: name,
             params: args,
@@ -2782,6 +2797,8 @@ public struct Interpreter: Sendable {
             }
             env.deferNextSelfSend = false
 
+            document.scriptGlobals = env.globals
+            SpriteAreaMutationScope.current?.flushAndReset(to: &document)
             let result = await MessageDispatcher().dispatchAsync(
                 message: sentName,
                 params: sentParams,
