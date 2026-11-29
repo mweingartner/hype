@@ -15,5 +15,5 @@
 - [ ] 13. `ArcadeSampleStacks` (three games) + builder `--arcade` + generated assets
 - [ ] 14. Guide + LLM context arcade section
 - [ ] 15. Tests + fuzz extension
-- [ ] 16. Deploy, play-test via bridge, captures
-- [ ] 17. Docs: architecture.md, decisions.md, gap analysis final status
+- [~] 16. Deploy, play-test via bridge, captures (done; generated art pending keychain approval)
+- [x] 17. Docs: architecture.md, decisions.md, gap analysis final status
