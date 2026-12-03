@@ -1896,6 +1896,17 @@ class CardCanvasNSView: NSView {
         // message dispatch and Command-Option script opening cannot be stolen
         // by an overlapping transparent host view.
         if let part = renderer.partAtPoint(point, document: document, cardId: currentCardId) {
+            // Piano keyboards and step sequencers stay CG-rendered, but their
+            // optional instrument picker is a live NSPopUpButton. Only that
+            // popup's rect belongs to AppKit; the rest of the part (keys,
+            // grid) keeps routing to the canvas for note playback.
+            if let popupHost = musicInstrumentPopupViews[part.id],
+               !popupHost.isHidden,
+               popupHost.frame.contains(point) {
+                // `hitTest` takes a point in the receiver's superview
+                // coordinates, which for a canvas subview is the canvas.
+                return popupHost.hitTest(point) ?? popupHost
+            }
             if let host = hostedRuntimeView(for: part),
                !host.isHidden,
                host.frame.contains(point) {
@@ -2175,7 +2186,7 @@ class CardCanvasNSView: NSView {
     private var activeCanvasSliderPartId: UUID?
     private var sliderEventMonitor: Any?
     private var appleMusicBrowserViews: [UUID: AppleMusicBrowserHostNSView] = [:]
-    private var musicInstrumentPopupViews: [UUID: MusicInstrumentPopupHostNSView] = [:]
+    private(set) var musicInstrumentPopupViews: [UUID: MusicInstrumentPopupHostNSView] = [:]
     private var audioRecorderViews: [UUID: AudioRecorderHostNSView] = [:]
     private var scene3DViews: [UUID: Scene3DHostNSView] = [:]
     // Phase 3 framework controls.
@@ -5540,7 +5551,7 @@ class CardCanvasNSView: NSView {
     /// parts opt into showing them. The playable surfaces remain
     /// CGContext-rendered and route note playback through the existing
     /// browse-mode music-control path.
-    private func updateMusicInstrumentPopupViews() {
+    func updateMusicInstrumentPopupViews() {
         let isBrowseMode = Self.allowsRuntimeInteraction(
             currentTool: currentTool,
             runtimeModeEnabled: document.stack.runtimeModeEnabled

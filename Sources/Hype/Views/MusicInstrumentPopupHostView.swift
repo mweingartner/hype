@@ -34,19 +34,27 @@ final class MusicInstrumentPopupHostNSView: NSView {
     private func buildUI() {
         wantsLayer = true
         layer?.backgroundColor = NSColor.clear.cgColor
-        popup.translatesAutoresizingMaskIntoConstraints = false
+        // Frame-based sizing (not Auto Layout) so the popup always fills the
+        // host immediately, even before a layout pass, and stays clickable.
+        popup.translatesAutoresizingMaskIntoConstraints = true
+        popup.autoresizingMask = [.width, .height]
+        popup.frame = bounds
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: 11)
         popup.target = self
         popup.action = #selector(instrumentChanged)
         addSubview(popup)
-        NSLayoutConstraint.activate([
-            popup.leadingAnchor.constraint(equalTo: leadingAnchor),
-            popup.trailingAnchor.constraint(equalTo: trailingAnchor),
-            popup.topAnchor.constraint(equalTo: topAnchor),
-            popup.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
         populateIfNeeded()
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// The whole host rect belongs to the popup: the canvas only routes a
+    /// browse-mode click here when it lands inside the instrument picker, so
+    /// return the button itself and let AppKit open its menu.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isHidden, alphaValue > 0, frame.contains(point) else { return nil }
+        return popup
     }
 
     private func populateIfNeeded() {
