@@ -1,5 +1,28 @@
 import Foundation
 
+/// Fast emptiness test for paint bitmaps. `Data.allSatisfy` walks the
+/// buffer one byte at a time through the generic iterator, which on an
+/// 800×600 RGBA layer cost tens of milliseconds and ran on every canvas
+/// redraw (i.e. every sprite frame). This scans 8 bytes per step.
+public enum PaintLayerBytes {
+    public static func allZero(_ data: Data) -> Bool {
+        data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
+            let count = raw.count
+            guard count > 0, let base = raw.baseAddress else { return true }
+            var index = 0
+            while index + 8 <= count {
+                if base.loadUnaligned(fromByteOffset: index, as: UInt64.self) != 0 { return false }
+                index += 8
+            }
+            while index < count {
+                if raw[index] != 0 { return false }
+                index += 1
+            }
+            return true
+        }
+    }
+}
+
 /// Persisted RGBA bitmap for a card's paint layer.
 ///
 /// `PaintLayer` is AppKit-backed and lives in the canvas/runtime layer. This
@@ -33,7 +56,9 @@ public struct CardPaintLayer: Codable, Sendable, Equatable {
     }
 
     public var isEmpty: Bool {
-        normalizedRGBAData.allSatisfy { $0 == 0 }
+        // A short buffer is zero-padded by `normalizedRGBAData`, so only
+        // the stored bytes need checking.
+        PaintLayerBytes.allZero(rgbaData)
     }
 }
 
@@ -297,7 +322,7 @@ public final class PaintLayer: @unchecked Sendable {
 
     /// Check if the layer is entirely empty.
     public var isEmpty: Bool {
-        imageData.allSatisfy { $0 == 0 }
+        PaintLayerBytes.allZero(imageData)
     }
 
     public func pngData() -> Data? {

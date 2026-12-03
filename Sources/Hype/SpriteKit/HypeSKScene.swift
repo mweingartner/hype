@@ -100,6 +100,16 @@ final class HypeSKScene: SKScene {
         eventDelegate?.spriteScene(self, didReceiveEvent: .frameUpdate(deltaTime: dt))
     }
 
+    // MARK: - Automation
+
+    /// Registered node under a Hype (top-left) scene point, for debug
+    /// input injection that must hit-test like a real click.
+    @MainActor
+    func hypeNodeId(atHypePoint point: PointSpec) -> UUID? {
+        let sk = converter.toSK(point)
+        return topHypeNode(at: CGPoint(x: sk.x, y: sk.y))
+    }
+
     // MARK: - Hit Testing
 
     /// Find the deepest node at a point that has a registered Hype UUID.

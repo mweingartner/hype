@@ -25,10 +25,27 @@ private final class HypeTalkScriptParseCache: @unchecked Sendable {
     private var entries: [String: Script] = [:]
     private var order: [String] = []
     private let maxEntries = 256
+    /// Most-recently-used scripts, checked before the dictionary. A game's
+    /// frame loop looks up the same few scripts (scene, part, card, stack)
+    /// for every handler and function call — including built-ins like
+    /// `min()`, which first check for a user handler. Comparing with `==`
+    /// is O(1) when the caller passes the same string storage, whereas a
+    /// dictionary lookup hashes the whole (often 20 KB) script each time.
+    private var recent: [(source: String, script: Script)] = []
+    private let maxRecent = 8
 
     func parsedScript(for source: String) throws -> Script {
         lock.lock()
+        for (index, entry) in recent.enumerated() where entry.source.utf8.count == source.utf8.count && entry.source == source {
+            if index != 0 {
+                recent.remove(at: index)
+                recent.insert(entry, at: 0)
+            }
+            lock.unlock()
+            return entry.script
+        }
         if let cached = entries[source] {
+            rememberRecent(source, cached)
             lock.unlock()
             return cached
         }
@@ -48,9 +65,16 @@ private final class HypeTalkScriptParseCache: @unchecked Sendable {
                 entries.removeValue(forKey: evicted)
             }
         }
+        rememberRecent(source, parsed)
         lock.unlock()
 
         return parsed
+    }
+
+    /// Caller holds `lock`.
+    private func rememberRecent(_ source: String, _ script: Script) {
+        recent.insert((source, script), at: 0)
+        if recent.count > maxRecent { recent.removeLast() }
     }
 }
 
@@ -356,6 +380,12 @@ public struct MessageDispatcher: Sendable {
                 meshyProvider: meshyProvider,
                 mouseX: mouseX,
                 mouseY: mouseY,
+                // Carry the dispatch's script context into the handler, so
+                // commands and functions it calls resolve along the same
+                // path. Without this, a sprite-scene (or node) script could
+                // not call its own handlers or functions: they silently did
+                // nothing / returned empty.
+                scriptContext: scriptContext,
                 appScript: appScript,
                 nestedSendDepth: nestedSendDepth,
                 fileProvider: fileProvider,

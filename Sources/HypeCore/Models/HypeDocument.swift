@@ -381,3 +381,30 @@ public struct HypeDocument: Codable, Sendable {
         constraints.removeAll { $0.sourcePartId == partId || $0.targetPartId == partId }
     }
 }
+
+extension HypeDocument {
+    /// True when every persisted field matches `other`. Session-only
+    /// state (`scriptGlobals`) is ignored. Used to skip document writes
+    /// when a browse-mode dispatch changed only play-session state, so
+    /// gameplay never dirties, autosaves or undo-registers the stack.
+    public func persistedStateEquals(_ other: HypeDocument) -> Bool {
+        guard documentVersion == other.documentVersion,
+              stack == other.stack,
+              parts == other.parts,
+              cards == other.cards,
+              backgrounds == other.backgrounds,
+              paintLayers == other.paintLayers,
+              aiPromptHistory == other.aiPromptHistory,
+              defaultBackgroundId == other.defaultBackgroundId,
+              stackLibrary == other.stackLibrary,
+              constraints == other.constraints,
+              musicLibrary == other.musicLibrary,
+              aiContextLibrary == other.aiContextLibrary,
+              legacyImport == other.legacyImport,
+              themes == other.themes else {
+            return false
+        }
+        // Asset bytes compare last (memcmp only when sizes match).
+        return assetRepository == other.assetRepository
+    }
+}

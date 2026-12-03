@@ -48,3 +48,4 @@ public struct Card: Identifiable, Codable, Sendable {
         themeName = try c.decodeIfPresent(String.self, forKey: .themeName)
     }
 }
+extension Card: Equatable {}

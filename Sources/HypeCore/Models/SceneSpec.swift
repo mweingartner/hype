@@ -33,7 +33,7 @@ public enum SceneScaleMode: String, Codable, Sendable, CaseIterable {
 // MARK: - Scene
 
 /// A complete SpriteKit scene specification.
-public struct SceneSpec: Codable, Sendable {
+public struct SceneSpec: Codable, Sendable, Equatable {
     public var name: String
     public var size: SizeSpec
     public var backgroundColor: String
@@ -186,7 +186,7 @@ public enum NodeType: String, Codable, Sendable {
 }
 
 /// A single node within a SpriteKit scene.
-public struct HypeNodeSpec: Identifiable, Codable, Sendable {
+public struct HypeNodeSpec: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var name: String
     public var nodeType: NodeType
@@ -477,7 +477,7 @@ public extension HypeNodeSpec {
 // MARK: - Emitter
 
 /// Configuration for a particle emitter node.
-public struct EmitterSpec: Codable, Sendable {
+public struct EmitterSpec: Codable, Sendable, Equatable {
     public var particleBirthRate: Double
     public var particleLifetime: Double
     public var particleSpeed: Double
@@ -534,7 +534,7 @@ public enum JointType: String, Codable, Sendable {
 }
 
 /// A physics joint connecting two scene nodes.
-public struct JointSpec: Identifiable, Codable, Sendable {
+public struct JointSpec: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var jointType: JointType
     public var nodeA: String  // node name
@@ -574,7 +574,7 @@ public enum SceneConstraintType: String, Codable, Sendable {
 }
 
 /// A constraint applied between two scene nodes.
-public struct SceneConstraintSpec: Identifiable, Codable, Sendable {
+public struct SceneConstraintSpec: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var constraintType: SceneConstraintType
     public var sourceNode: String  // node name
@@ -607,7 +607,7 @@ public enum SpriteShapeType: String, Codable, Sendable, CaseIterable {
 }
 
 /// Configuration for a shape node.
-public struct ShapeNodeSpec: Codable, Sendable {
+public struct ShapeNodeSpec: Codable, Sendable, Equatable {
     public var shapeType: SpriteShapeType
     public var fillColor: String
     public var strokeColor: String
@@ -679,7 +679,7 @@ extension SpriteShapeType {
 // MARK: - Tile Map
 
 /// Configuration for a tile map node.
-public struct TileMapSpec: Codable, Sendable {
+public struct TileMapSpec: Codable, Sendable, Equatable {
     public var columns: Int
     public var rows: Int
     public var tileWidth: Double
@@ -713,7 +713,7 @@ public enum FieldType: String, Codable, Sendable {
 }
 
 /// A physics field specification within a scene.
-public struct FieldSpec: Identifiable, Codable, Sendable {
+public struct FieldSpec: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var fieldType: FieldType
     public var strength: Double
@@ -738,7 +738,7 @@ public enum TransitionType: String, Codable, Sendable {
 }
 
 /// Configuration for a scene transition animation.
-public struct TransitionSpec: Codable, Sendable {
+public struct TransitionSpec: Codable, Sendable, Equatable {
     public var type: TransitionType
     public var duration: Double
 
@@ -756,7 +756,7 @@ public enum PhysicsBodyType: String, Codable, Sendable, CaseIterable {
 }
 
 /// Physics body configuration for a scene node.
-public struct PhysicsBodySpec: Codable, Sendable {
+public struct PhysicsBodySpec: Codable, Sendable, Equatable {
     public var bodyType: PhysicsBodyType
     public var isDynamic: Bool
     public var categoryBitmask: UInt32
@@ -866,7 +866,7 @@ extension PhysicsBodyType {
 // MARK: - Actions
 
 /// The type of action a node can perform.
-public enum ActionType: String, Codable, Sendable {
+public enum ActionType: String, Codable, Sendable, CaseIterable {
     case moveTo, moveBy
     case rotateTo, rotateBy
     case scaleTo, scaleBy
@@ -882,7 +882,7 @@ public enum ActionType: String, Codable, Sendable {
 }
 
 /// A single action specification for a scene node.
-public struct ActionSpec: Codable, Sendable {
+public struct ActionSpec: Codable, Sendable, Equatable {
     public var actionType: ActionType
     public var name: String
     public var duration: Double

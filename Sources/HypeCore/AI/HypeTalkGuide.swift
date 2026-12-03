@@ -187,7 +187,7 @@ public enum HypeTalkGuide {
 
         **Legacy / not exposed to scripts.** `family` (deprecated grouping number — no renderer consults it), `htmlContent` (dormant — no renderer consumes it; masked like textContent on a secure field), `menuItems` / `menuTitle` (HypeTalk-only, editor-internal menu-part vocabulary — not offered on the curated AI tool surface). The 11 classic HyperCard field flags (`sharedText`, `sharedHilite`, `showLines`, `showPict`, `fixedLineHeight`, `multipleLines`, `dontSearch`, `autoSelect`, `autoTab`, `cantDelete`, `cantModify`) plus `scroll` (alias `scrollPos`) are accepted no-ops: GET returns their hardcoded classic answer, SET succeeds silently without mutating anything, so imported classic stacks never error on these.
 
-        **Sprite-node properties:** loc, size, width, height, rotation, alpha, xScale, yScale, zPosition, hidden, text, fontName, fontSize, fontColor, textStyle, fillColor, strokeColor, lineWidth, velocity, angularVelocity, density, friction, restitution, damping, dynamic, affectedByGravity, birthRate, particleLifetime, particleSpeed, particleColor, particleScale, emissionAngle, volume, loop, autoplay, target, zoom.
+        **Sprite-node properties:** loc, size, width, height, rotation, alpha, xScale, yScale, zPosition, hidden, image (alias texture — repository asset name; swap for animation frames), physics (none/rect/circle/texture/edge), text, fontName, fontSize, fontColor, textStyle, fillColor, strokeColor, lineWidth, velocity, angularVelocity, density, friction, restitution, damping, dynamic, affectedByGravity, birthRate, particleLifetime, particleSpeed, particleColor, particleScale, emissionAngle, volume, loop, autoplay, target, zoom.
         **Scope properties:** stack supports name, script, theme, defaultFont, width, height, userLevel, webAssetsAllowed, runtimeMode, runtimeAI* settings, aiContext*. Card: name, marked, script, background, theme, effectiveTheme. Background: name, script, theme, cardCount. `this card`, `current card`, `this background`, `current background`, and `this stack` are valid scope references. `userLevel` is HyperCard-compatible authoring access: 1 browsing, 2 typing, 3 painting, 4 authoring, 5 scripting. Use `set the userLevel of stack to 5` or `set the userLevel to "authoring"`; it gates Hype's authoring UI and is not a security boundary.
 
         ## AI Context Library
@@ -610,7 +610,31 @@ public enum HypeTalkGuide {
             apply force "10,20" to sprite "ball"
             apply impulse "5,0" to sprite "ball"
             set the text of label "score" to "Score: " & score
-        Sprite scene coordinates are Hype-style top-left coordinates within the scene design size. For tile-map games, create/classify the tileset first, then create the tilemap; Hype expands the scene design size to the tilemap's pixel dimensions so sprites placed at map coordinates remain visible. Keep player, enemy, pellet, and HUD positions within the scene size unless you are deliberately using a camera/scrolling world.
+            set the image of sprite "hero" to "hero_walk_2"   -- texture swap (frames, facing, power-ups)
+            set the physics of sprite "rock" to "circle"      -- add/reshape a body; "none" removes it
+            if intersect(sprite "hero", sprite "coin") then ...  -- bounding-box overlap, no physics needed
+            if keyIsDown("left") then ...                       -- held-key polling (also "a", "space", ...)
+        `create sprite "x"` again REPLACES the node named x (restart code is idempotent). Sprite scene coordinates are Hype-style top-left coordinates within the scene design size. For tile-map games, create/classify the tileset first, then create the tilemap; Hype expands the scene design size to the tilemap's pixel dimensions so sprites placed at map coordinates remain visible. Keep player, enemy, pellet, and HUD positions within the scene size unless you are deliberately using a camera/scrolling world.
+
+        ## Arcade games in a sprite scene
+        One scene script owns the game; split it into handlers (`on updatePlayer dt`) and functions (`function tileAt c, r`) in that same script and call them.
+            on sceneDidLoad   -- reset state (globals), build the level with create sprite, show a title label
+            on keyDown k      -- edge-triggered actions only: start, jump, fire, pause
+            on mouseDown      -- clicks; `the mouseLoc` is the scene point
+            on frameUpdate dt
+              global gState
+              put min(dt, 0.05) into dt          -- cap; scale every speed (px/s) by dt
+              if gState is "play" then
+                updatePlayer dt                  -- polls keyIsDown("left") etc. every frame
+                updateEnemies dt
+              end if
+            end frameUpdate
+        - Keep a state machine in a global: title -> ready -> play -> dying/cleared -> over; only move things in "play".
+        - Scripted motion (your own x, y, vy globals + `set the loc` each frame) is deterministic and testable; prefer it to SpriteKit physics for player/enemy movement. Physics velocity is +y UP (SpriteKit); positions are +y DOWN.
+        - Spawned objects: `create sprite ("shot_" & n) with asset "shot"`, track each as a line "name,x,y,vx,vy" in a global, rebuild the list every frame, `remove sprite` when done.
+        - `play "boing" tempo 600 "c5s e5s"` for short effects (one channel).
+        - After writing or changing a game, call `simulate_sprite_scene` (e.g. send_first "sceneDidLoad,keyDown:space", hold_keys "left") and fix every runtime error before saying it works. `get_hypetalk_skill_guide arcade_games` has full patterns; the Lantern Maze, Gearworks Climb and Skyshield sample stacks are complete references.
+        - Art: `generate_sprite_asset` (transparent background), then `set the size` to game size; 3D models become sprites with `render_3d_model_to_sprite` (frames for turntables).
 
         ## Tile maps
             create tilemap "ground" columns 20 rows 15 tilesize 32 with tileset "grass_tiles"
@@ -1122,21 +1146,15 @@ public enum HypeTalkGuide {
               set the text of label "debug" to "tick " & pulse
             end idle
 
-        **Keyboard-controlled physics sprite:**
-            on keyDown
-              if the key is "up" then set the velocity of sprite "player" to "0,220"
-              if the key is "down" then set the velocity of sprite "player" to "0,-220"
-              if the key is "left" then set the velocity of sprite "player" to "-220,0"
-              if the key is "right" then set the velocity of sprite "player" to "220,0"
-              if the key is "w" then set the velocity of sprite "player" to "0,220"
-              if the key is "s" then set the velocity of sprite "player" to "0,-220"
-              if the key is "a" then set the velocity of sprite "player" to "-220,0"
-              if the key is "d" then set the velocity of sprite "player" to "220,0"
-            end keyDown
-
-            on keyUp
-              set the velocity of sprite "player" to "0,0"
-            end keyUp
+        **Smooth keyboard movement — poll held keys every frame:**
+            on frameUpdate dt
+              put the loc of sprite "player" into p
+              if keyIsDown("left") or keyIsDown("a") then subtract 220 * dt from item 1 of p
+              if keyIsDown("right") or keyIsDown("d") then add 220 * dt to item 1 of p
+              set the loc of sprite "player" to p
+            end frameUpdate
+            -- keyDown/keyUp are for one-shot actions (jump, fire); they auto-repeat
+            -- while held. `the keysDown` lists every held key ("left,space").
 
         **Collision scoring:**
             on beginContact otherName
@@ -1208,12 +1226,14 @@ public enum HypeTalkGuide {
 
         **System / lifecycle (no argument; can be called as `the X` too):**
             the date           the time          the long time     the English time
-            the ticks          the seconds
+            the ticks          the seconds       the milliseconds
             the version        the systemVersion the screenRect
             the diskSpace      the heapSpace     the stackSpace
             the mouseLoc       the mouseH        the mouseV
             the shiftKey       the optionKey     the commandKey   -- return "down" or "up"
             the hoveredSprite  the spriteUnderMouse                -- name or "" if none
+            the keysDown       keyIsDown("left")                   -- held keys (sprite scenes, browse mode)
+            intersect(sprite "a", sprite "b")                       -- true when bounding boxes overlap (parts too)
             the key                                                  -- inside keyDown/keyUp only; arrows are "up", "down", "left", "right"
             the otherNode                                            -- inside begin/endContact only
             the paramCount                                            -- count of current handler params
@@ -1298,6 +1318,8 @@ public enum HypeTalkGuide {
         - **Handler params are one-based in `param N`**: `param 1` is the first parameter. Prefer named handler parameters for readability, but `the paramCount`, `the params`, and `param N` are supported.
         - **TCP `send` without `connection` is wrong.** `send "doCamp" to this stack` dispatches a HypeTalk handler. `send "ping" to connection connId` writes to a TCP connection. Use the `connection` keyword for sockets.
         - **Named colors like `red`, `blue`, `green`** are NOT accepted as color values. Use `"#RRGGBB"` hex strings (or `""` for none).
+        - **One-line `if … then stmt` followed by an `else` line** binds that `else` to the one-line `if`. Whenever an `else` follows, write the block form (`if … then` / statements / `else` / `end if`).
+        - **Reserved words are not variable names:** by, last, first, next, now, it, item, line, word, char, number, field, card, sprite, shape, label, scene, tile, sound, target, result, time, date, value, length, key — use names like gScore, px, tileX.
         - **`node at <location>`** is NOT a HypeTalk expression. To find the sprite under the cursor, use `the hoveredSprite` / `the spriteUnderMouse`. There is no `at` keyword for spatial queries.
         - **`contact.nodeA` / `contact.nodeB`** do not exist — HypeTalk has no dot-property syntax. Inside `on beginContact` or `on endContact`, use the handler parameter or `the otherNode`, which carries the name of the colliding sprite on the other side of the contact.
         - **Bare sprite names as references**: always write `sprite "blue_ball"`, never bare `blue_ball`. A bare identifier is treated as a variable lookup and silently returns empty.

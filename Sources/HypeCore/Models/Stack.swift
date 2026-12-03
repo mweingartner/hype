@@ -191,3 +191,4 @@ public struct Stack: Identifiable, Codable, Sendable {
         themeName = try c.decodeIfPresent(String.self, forKey: .themeName) ?? "System"
     }
 }
+extension Stack: Equatable {}

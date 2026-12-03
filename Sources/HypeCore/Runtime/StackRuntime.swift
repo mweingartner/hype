@@ -491,6 +491,15 @@ public actor StackRuntimeRegistry {
         return runtime
     }
 
+    /// The existing runtime for a stack, without replacing its document.
+    /// Read-only callers (status polling) must use this: `runtime(for:)`
+    /// syncs the caller's document into the runtime, and doing that from a
+    /// status refresh — which fires at the start and end of every dispatch —
+    /// overwrote the document of the dispatch that was running.
+    public func existingRuntime(stackID: UUID) -> StackRuntime? {
+        runtimes[stackID]
+    }
+
     public func shutdown(stackID: UUID) async {
         guard let runtime = runtimes.removeValue(forKey: stackID) else { return }
         await runtime.shutdown()
@@ -508,6 +517,19 @@ public actor StackRuntime: ScriptRuntimeProviding {
         var mouseY: Double
         var scriptContext: ScriptDispatchContext?
         var completion: CheckedContinuation<ExecutionResult, Never>?
+        /// When false, a document change produced by this dispatch is not
+        /// re-published through `stackRuntimeDocumentDidChange`. Sprite
+        /// gameplay dispatches set this: the canvas applies their result
+        /// directly, and re-publishing every frame made the main thread
+        /// JSON-encode the whole document twice per frame.
+        var publishesDocumentChange: Bool = true
+        /// When false, mid-handler `publishDocument` calls (the progressive
+        /// "field-update animation" publish after each visible statement)
+        /// only update the runtime's copy. Per-frame sprite gameplay
+        /// handlers set this: their result is applied once at the end, and
+        /// publishing after every `set the loc` made each frame re-encode
+        /// the whole document dozens of times on the main thread.
+        var progressivePublish: Bool = true
     }
 
     private struct RunningDispatch {
@@ -580,6 +602,15 @@ public actor StackRuntime: ScriptRuntimeProviding {
     private var cancellationRequested = false
     private var currentScriptTask: Task<ExecutionResult, Never>?
     private var currentRunningDispatch: RunningDispatch?
+    /// Mirrors `QueuedDispatch.progressivePublish` for the dispatch that is
+    /// currently executing.
+    private var currentDispatchAllowsProgressivePublish = true
+    /// Bumped whenever the document is replaced from outside a dispatch
+    /// (`syncDocument`). If it is unchanged between a dispatch's start and
+    /// its result, nothing else touched the document and the result can be
+    /// adopted directly instead of running the entity-by-entity merge
+    /// (which JSON-encodes every part twice — per frame, for games).
+    private var externalDocumentGeneration: UInt64 = 0
     private var requests: [UUID: RequestState] = [:]
     private var listeners: [UUID: ListenerState] = [:]
     private var connections: [UUID: ConnectionState] = [:]
@@ -614,6 +645,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
 
     public func syncDocument(_ document: HypeDocument) async {
         self.document = document
+        externalDocumentGeneration &+= 1
         await reconcileSavedListeners()
     }
 
@@ -675,7 +707,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
         currentCardId: UUID,
         mouseX: Double = 0,
         mouseY: Double = 0,
-        scriptContext: ScriptDispatchContext? = nil
+        scriptContext: ScriptDispatchContext? = nil,
+        publishesDocumentChange: Bool = true,
+        progressivePublish: Bool = true
     ) async -> ExecutionResult {
         await withCheckedContinuation { continuation in
             queue.append(
@@ -687,7 +721,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
                     mouseX: mouseX,
                     mouseY: mouseY,
                     scriptContext: scriptContext,
-                    completion: continuation
+                    completion: continuation,
+                    publishesDocumentChange: publishesDocumentChange,
+                    progressivePublish: progressivePublish
                 )
             )
             if !isProcessing {
@@ -879,6 +915,10 @@ public actor StackRuntime: ScriptRuntimeProviding {
     }
 
     public func publishDocument(_ updatedDocument: HypeDocument) async {
+        // Gameplay dispatches don't publish mid-handler; they also leave the
+        // runtime's document alone, so an authoring sync that lands while
+        // they run is merged at the end instead of overwritten here.
+        guard currentDispatchAllowsProgressivePublish else { return }
         document = updatedDocument
         let stackId = updatedDocument.stack.id
         await MainActor.run {
@@ -1487,6 +1527,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 )
                 postStatusChange()
                 let baseDocument = document
+                let baseGeneration = externalDocumentGeneration
+                currentDispatchAllowsProgressivePublish = item.progressivePublish
+                defer { currentDispatchAllowsProgressivePublish = true }
                 let task = Task {
                     await dispatcher.dispatchAsync(
                         message: item.message,
@@ -1517,9 +1560,12 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 let appliedResult = apply(
                     result: result,
                     baseDocument: baseDocument,
-                    postsDocumentChange: batch.count == 1
+                    documentUntouchedSinceStart: baseGeneration == externalDocumentGeneration,
+                    postsDocumentChange: batch.count == 1 && item.publishesDocumentChange
                 )
-                batchDocumentChanged = appliedResult.documentChanged || batchDocumentChanged
+                if item.publishesDocumentChange {
+                    batchDocumentChanged = appliedResult.documentChanged || batchDocumentChanged
+                }
                 item.completion?.resume(returning: appliedResult.result)
             }
             cancellationRequested = false
@@ -1532,18 +1578,25 @@ public actor StackRuntime: ScriptRuntimeProviding {
     private func apply(
         result: ExecutionResult,
         baseDocument: HypeDocument,
+        documentUntouchedSinceStart: Bool = false,
         postsDocumentChange: Bool = true
     ) -> (result: ExecutionResult, documentChanged: Bool) {
         var returnedResult = result
         var documentChanged = false
         if let modified = result.modifiedDocument {
-            let merge = RuntimeDocumentMerge.applyingRuntimeChanges(
-                runtimeDocument: modified,
-                baseDocument: baseDocument,
-                currentDocument: document
-            )
-            document = merge.document
-            returnedResult.modifiedDocument = merge.document
+            if documentUntouchedSinceStart {
+                // Only this dispatch (and its own progressive publishes)
+                // changed the document, so its result is authoritative.
+                document = modified
+            } else {
+                let merge = RuntimeDocumentMerge.applyingRuntimeChanges(
+                    runtimeDocument: modified,
+                    baseDocument: baseDocument,
+                    currentDocument: document
+                )
+                document = merge.document
+            }
+            returnedResult.modifiedDocument = document
             documentChanged = true
             if postsDocumentChange {
                 postDocumentChange()

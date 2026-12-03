@@ -1091,3 +1091,127 @@ struct TurtleSecurityRobustnessTests {
         await assertValidatorAccepts("set the heading of the turtle to 45")
     }
 }
+
+// MARK: - Sprite / arcade statement family
+
+/// Generates handlers mixing the sprite vocabulary arcade games use:
+/// create (with replace semantics), loc/scale/image/physics sets,
+/// intersect(), keyIsDown(), the keysDown, run action, remove, and calls
+/// into a helper handler that edits sprites. Invalid images and physics
+/// shapes are generated on purpose (they must error cleanly).
+private struct SpriteScriptGen {
+    var rng: SplitMix64
+    let names = ["a", "b", "c", "hero"]
+
+    mutating func name() -> String { "\"\(rng.pick(names))\"" }
+    mutating func point() -> String { "\"\(rng.int(-50...450)),\(rng.int(-50...350))\"" }
+
+    mutating func statement() -> String {
+        switch rng.int(0...13) {
+        case 0: return "create sprite \(name())" + (rng.bool() ? " with asset \"hero_a\"" : "")
+        case 1: return "create shape \(name()) with type \(rng.pick(["rect", "circle", "ellipse"]))"
+        case 2: return "set the loc of sprite \(name()) to \(point())"
+        case 3: return "set the \(rng.pick(["xScale", "yScale", "rotation", "alpha"])) of sprite \(name()) to \(rng.int(-3...360))"
+        case 4: return "set the image of sprite \(name()) to \(rng.pick(["\"hero_a\"", "\"hero_b\"", "\"no_such\"", "empty"]))"
+        case 5: return "set the physics of sprite \(name()) to \(rng.pick(["\"circle\"", "\"rect\"", "\"none\"", "\"edge\"", "\"blob\""]))"
+        case 6: return "put intersect(sprite \(name()), sprite \(name())) into buf"
+        case 7: return "put keyIsDown(\(rng.pick(["\"left\"", "\"space\"", "\"a\"", "empty"]))) into buf"
+        case 8: return "put the keysDown into buf"
+        case 9: return "run action \(rng.pick(["\"moveBy dx 5 dy 2\"", "\"setTexture assetName hero_b\"", "\"fadeOut duration 0.2\"", "\"bogus\""])) on sprite \(name())"
+        case 10: return "remove sprite \(name())"
+        case 11: return "helper \(name()), \(point())"
+        case 12: return "put the loc of sprite \(name()) & the image of sprite \(name()) into buf"
+        default: return "set the size of sprite \(name()) to \"\(rng.int(0...80)),\(rng.int(0...80))\""
+        }
+    }
+
+    mutating func body() -> [String] { (0..<rng.int(1...12)).map { _ in statement() } }
+}
+
+private let spriteFuzzHelper = """
+on helper n, p
+  set the loc of sprite n to p
+  set the rotation of sprite n to 45
+end helper
+"""
+
+/// Run `script`'s `test` handler in a sprite scene; returns whether it
+/// errored and an id-free digest of the resulting scene.
+private func execSpriteHandler(_ script: String) async -> (errored: Bool, digest: String)? {
+    var lexer = Lexer(source: script)
+    var parser = Parser(tokens: lexer.tokenize())
+    guard (try? parser.parse()) != nil else { return nil }
+    var document = HypeDocument.newDocument(name: "sprite-fuzz")
+    let cardId = document.sortedCards[0].id
+    document.assetRepository.assets.append(Asset(name: "hero_a", data: Data([1]), width: 20, height: 30))
+    document.assetRepository.assets.append(Asset(name: "hero_b", data: Data([2]), width: 10, height: 10))
+    var area = Part(partType: .spriteArea, cardId: cardId, name: "game", left: 0, top: 0, width: 400, height: 300)
+    var spec = SpriteAreaSpec(defaultSceneNamed: "main", fallbackSize: SizeSpec(width: 400, height: 300))
+    guard var scene = spec.activeScene else { return nil }
+    scene.script = script
+    scene.nodes = [HypeNodeSpec(name: "hero", nodeType: .sprite, size: SizeSpec(width: 20, height: 20))]
+    spec.setActiveScene(scene)
+    area.setSpriteAreaSpec(spec)
+    document.addPart(area)
+    guard var sim = SpriteSceneSimulator(document: document, spriteAreaName: "game") else { return nil }
+    await sim.send("test")
+    let digest = (sim.scene?.allNodes ?? []).map { node in
+        "\(node.name)|\(node.nodeType.rawValue)|\(node.position.x),\(node.position.y)|\(node.rotation)|\(node.xScale)|\(node.alpha)|\(node.assetRef?.name ?? "-")|\(node.physicsBody?.bodyType.rawValue ?? "-")|\(node.size.map { "\($0.width)x\($0.height)" } ?? "-")|\(node.actions.count)"
+    }.joined(separator: ";")
+    return (!sim.errors.isEmpty, digest)
+}
+
+@Suite("Interpreter fuzz — sprite statement family", .serialized)
+struct SpriteGrammarFuzzTests {
+    /// Seeds that previously surfaced a failure. Pin new finds here.
+    static let regressionSeeds: [UInt64] = []
+
+    private static func source(seed: UInt64) -> String {
+        var gen = SpriteScriptGen(rng: SplitMix64(seed: seed))
+        return (["on test"] + gen.body() + ["end test", spriteFuzzHelper]).joined(separator: "\n")
+    }
+
+    @Test("Generated sprite handlers never crash and are deterministic", arguments: 0..<200)
+    func fuzz(seed: Int) async {
+        SpriteKeyboardState.shared.releaseAll()
+        let source = Self.source(seed: UInt64(seed) &* 0x9E3779B185EBCA87 &+ 29)
+        guard let first = await execSpriteHandler(source) else { return }
+        guard let second = await execSpriteHandler(source) else {
+            Issue.record("seed \(seed): parsed then failed to parse on replay\n\(source)")
+            return
+        }
+        #expect(first.errored == second.errored && first.digest == second.digest,
+                "Non-deterministic sprite execution for seed \(seed):\n\(source)")
+        // Replace semantics: no two nodes ever share a name.
+        let names = first.digest.split(separator: ";").map { $0.split(separator: "|").first.map(String.init) ?? "" }
+        #expect(Set(names.map { $0.lowercased() }).count == names.count, "duplicate node names for seed \(seed):\n\(source)")
+    }
+
+    @Test("Pinned sprite-fuzz regression seeds stay green", arguments: SpriteGrammarFuzzTests.regressionSeeds)
+    func regressions(seed: UInt64) async {
+        let source = Self.source(seed: seed)
+        let a = await execSpriteHandler(source)
+        let b = await execSpriteHandler(source)
+        #expect(a?.errored == b?.errored && a?.digest == b?.digest, "regression seed \(seed):\n\(source)")
+    }
+
+    /// Metamorphic: running statements inline or from a called handler
+    /// leaves the scene identical (a called handler's sprite edits used to
+    /// be overwritten by the caller's cached sprite batch).
+    @Test("Inline statements and the same statements in a called handler agree", arguments: 0..<120)
+    func inlineEqualsCalled(seed: Int) async {
+        SpriteKeyboardState.shared.releaseAll()
+        var gen = SpriteScriptGen(rng: SplitMix64(seed: UInt64(seed) &+ 977))
+        let prefix = gen.body()
+        let middle = gen.body()
+        let suffix = gen.body()
+        let inline = (["on test"] + prefix + middle + suffix + ["end test", spriteFuzzHelper]).joined(separator: "\n")
+        let called = (["on test"] + prefix + ["block"] + suffix + ["end test", spriteFuzzHelper, "on block"] + middle + ["end block"]).joined(separator: "\n")
+        guard let a = await execSpriteHandler(inline), let b = await execSpriteHandler(called) else { return }
+        // A runtime error aborts the rest of a handler in both shapes, but
+        // the abort point differs (the callee's error ends the caller too),
+        // so only compare runs that completed.
+        guard !a.errored, !b.errored else { return }
+        #expect(a.digest == b.digest, "inline vs called differ for seed \(seed):\nINLINE\n\(inline)\nCALLED\n\(called)")
+    }
+}

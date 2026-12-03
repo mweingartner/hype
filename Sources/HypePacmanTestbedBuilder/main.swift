@@ -86,9 +86,67 @@ private func write(_ document: HypeDocument, to url: URL) throws {
     try HypeSQLiteStackStore().save(document, toPackageAt: url)
 }
 
-let outputPath = CommandLine.arguments.dropFirst().first
-    ?? "TestStacks/PacmanAccessibilityTestbed.hype"
-let outputURL = URL(fileURLWithPath: outputPath, relativeTo: URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
-let document = try makePacmanAccessibilityTestbed()
-try write(document, to: outputURL)
-print("Wrote \(outputURL.path)")
+let workingDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+let arguments = Array(CommandLine.arguments.dropFirst())
+
+if arguments.first == "--art-studio", arguments.count > 1 {
+    // An empty, agent-owned scratch stack for generating sample art with
+    // Hype's image and 3D tools (Meshy opted in for this stack only).
+    var studio = HypeDocument.newDocument(
+        name: "test arcade art studio",
+        deploymentTargets: .macOSDefault(selectionPromptAcknowledged: true)
+    )
+    studio.stack.meshyEnabled = true
+    let url = URL(fileURLWithPath: arguments[1], relativeTo: workingDirectory)
+    if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    try write(studio, to: url)
+    print("Wrote \(url.path)")
+} else if arguments.first == "--art-manifest" {
+    // One JSON object per image to generate with `generate_sprite_asset`:
+    // the PNG file name the --arcade build looks for, and its prompt.
+    var entries: [[String: String]] = []
+    for game in ArcadeSampleGame.allCases {
+        for spec in ArcadeSampleStacks.artSpecs(for: game) {
+            if spec.tilePrompts.isEmpty {
+                entries.append(["game": game.rawValue, "file": "\(spec.name).png", "prompt": spec.prompt,
+                                "size": "\(spec.width)x\(spec.height)"])
+            } else {
+                for (index, prompt) in spec.tilePrompts.enumerated() {
+                    entries.append(["game": game.rawValue, "file": "\(spec.name)_\(index).png", "prompt": prompt,
+                                    "size": "\(spec.height)x\(spec.height)"])
+                }
+            }
+        }
+    }
+    let json = try JSONSerialization.data(withJSONObject: entries, options: [.prettyPrinted, .sortedKeys])
+    print(String(decoding: json, as: UTF8.self))
+} else if arguments.first == "--arcade" {
+    // `HypePacmanTestbedBuilder --arcade [outputDir] [--assets dir]`
+    // writes the three arcade sample stacks. Art comes from `<assets
+    // dir>/<asset name>.png` (images generated with Hype's image tools;
+    // default TestStacks/ArcadeAssets) with procedural fallbacks.
+    var rest = Array(arguments.dropFirst())
+    var assetPath = "TestStacks/ArcadeAssets"
+    if let flag = rest.firstIndex(of: "--assets"), flag + 1 < rest.count {
+        assetPath = rest[flag + 1]
+        rest.removeSubrange(flag...(flag + 1))
+    }
+    let outputDirectory = URL(fileURLWithPath: rest.first ?? "TestStacks", relativeTo: workingDirectory)
+    let assetDirectory = URL(fileURLWithPath: assetPath, relativeTo: workingDirectory)
+    for game in ArcadeSampleGame.allCases {
+        let document = try ArcadeSampleStacks.makeDocument(game, assetDirectory: assetDirectory)
+        let url = outputDirectory.appendingPathComponent(game.fileName)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        try write(document, to: url)
+        let generated = document.assetRepository.assets.filter { $0.tags.contains("ai-generated") }.count
+        print("Wrote \(url.path) (\(generated)/\(document.assetRepository.assets.count) generated art assets)")
+    }
+} else {
+    let outputPath = arguments.first ?? "TestStacks/PacmanAccessibilityTestbed.hype"
+    let outputURL = URL(fileURLWithPath: outputPath, relativeTo: workingDirectory)
+    let document = try makePacmanAccessibilityTestbed()
+    try write(document, to: outputURL)
+    print("Wrote \(outputURL.path)")
+}

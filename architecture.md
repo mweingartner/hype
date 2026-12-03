@@ -984,13 +984,23 @@ live `SKNode` tree. It owns three pieces of state:
 
 Two update paths:
 
-- **`applyLiveUpdates(spec:to:repository:)`** — fast-path. If the set of
-  node IDs in the new spec equals the set already registered, properties
-  are updated in place: position, rotation, scale, alpha, hidden, physics
-  velocity, emitter parameters, etc. This avoids tearing down the scene
-  graph (and the GPU resources behind it) on every property tweak from a
-  script. Returns `true` if a structural change is detected, signalling
-  the caller to perform a full rebuild.
+- **`applyLiveUpdates(spec:previousSpec:to:repository:)`** — the reconcile
+  path. `previousSpec` is what the live scene looked like when the change
+  was authored — for browse-mode script results, the exact live snapshot
+  the dispatch started from — so the diff is exactly what the script
+  changed. Nodes whose spec is unchanged are skipped (scene specs are
+  `Equatable`). Simulation-owned properties (position, rotation, alpha,
+  hidden, velocity, angular velocity) are written only when they changed,
+  never re-stamped — otherwise gravity stalls and moving bodies snap back.
+  Added nodes are built and attached under their registered parent;
+  removed nodes are unregistered; nodes whose SKNode class or geometry
+  changed (tile-map data, shape geometry, media) are replaced in place;
+  physics bodies are created/replaced/removed when the spec's body appears,
+  disappears or changes shape; actions appended by `run action` start
+  immediately; texture changes (`set the image of sprite`) swap the
+  texture. Returns `true` only for changes it cannot reconcile (joints,
+  scene constraints, physics fields, an added camera), signalling a full
+  rebuild. `lastLiveUpdateStats` counts what each pass did.
 - **`apply(spec:to:repository:)`** — full rebuild. Clears the registry
   and the scene's children, applies scene-level properties (background
   color, gravity, scale mode, debug overlays, paused state), recursively
@@ -1301,11 +1311,64 @@ simulation.
   the forward pass in `SceneBridge`).
 - Alpha and `isHidden` are direct reads.
 
+The merged scenes double as the reconcile baseline: the canvas hands them
+back with the dispatch result so `SceneBridge` diffs against exactly what the
+script saw (see 3.4 and 3.11b).
+
 The returned `SceneSpec` is **transient** — it is never persisted or written back
 into the document. It exists only for the duration of a single runtime handler
 dispatch so the interpreter sees live coordinates. Live `SKNode` objects never
 escape this type. The fix is browse-mode only; edit-mode reads still use the
 authored spec.
+
+### 3.11b Gameplay runtime: serialized dispatch and play sessions
+
+Sprite scenes run games, so their event traffic (a `frameUpdate` every
+frame plus keys, clicks and contacts) gets a dedicated path in
+`CardCanvasNSView`:
+
+- **Serialized per sprite area.** `enqueueSpriteDispatch` keeps a FIFO per
+  sprite area; one dispatch runs at a time and each takes its live
+  snapshot (`liveAccurateSnapshotAndBaselines`) only when it starts, after
+  the previous result was applied. `frameUpdate`, `mouseWithin` and
+  `mouseDragged` coalesce; a key's auto-repeat `keyDown` is dropped while
+  the same key's `keyDown` is still queued.
+- **Gameplay dispatch options.** Sprite dispatches call
+  `StackRuntime.dispatchAndWait(… publishesDocumentChange: false,
+  progressivePublish: false)`: no mid-handler publishes and no
+  end-of-dispatch `stackRuntimeDocumentDidChange`, because the canvas
+  applies the result itself. Canvas dispatches made while sprite scenes
+  are live (e.g. a card button) also skip the end-of-dispatch publish.
+  When nothing else touched the runtime's document during a dispatch
+  (`externalDocumentGeneration` unchanged) the result is adopted without
+  the entity merge.
+- **Play sessions.** A browse-mode result's live sprite-area scene JSON and
+  globals are absorbed into `SpritePlaySession`s on the canvas
+  (`absorbSpritePlayState`) instead of being written to the document; the
+  canvas's `document` getter overlays them on the authored document.
+  When nothing persisted changed, no document write happens at all — no
+  dirtying, undo step, autosave or recovery write per frame. Leaving browse
+  mode or the card ends the sessions (the authored scene comes back; globals
+  are handed back to the document once). If the authored scene changes
+  underneath a session (an AI or inspector edit while playing), the session
+  and its globals are dropped and the document wins.
+- **Held keys.** Browse-mode key down/up updates `SpriteKeyboardState`
+  (HypeCore), read by `keyIsDown()` and `the keysDown`; it is cleared when
+  the window resigns key or browse mode ends.
+- **Metrics.** `SpriteRuntimeMetrics` (rendered frames, frameUpdate
+  dispatches and latency, skipped frames) and `SceneBridge.lastLiveUpdateStats`
+  are exposed through the debug bridge.
+
+`SpriteSceneSimulator` (HypeCore) runs a scene's HypeTalk headlessly —
+messages, held keys, fixed-step frames — against the document alone. It
+backs the game-logic tests, the `simulate_sprite_scene` AI tool, and
+`SpriteScriptDispatch.context(…)`, which builds the same node → scene →
+part dispatch context the canvas uses. SpriteKit physics is not simulated.
+
+The arcade sample stacks (`ArcadeSampleStacks`: Lantern Maze, Gearworks
+Climb, Skyshield; built by `HypePacmanTestbedBuilder --arcade`) are
+original games whose logic is plain scene-script HypeTalk; see
+`docs/ArcadeSpriteGamesGapAnalysis.md`.
 
 ### 3.12 SceneKit substrate: `scene3D` parts and 3D model rendering
 
@@ -3442,6 +3505,15 @@ phases:
 includes all six Meshy tools in its allowlist. Gate enforcement still happens at
 executor level (`Meshy3DGate`), so the chat surface cannot bypass the opt-in
 check even if the tool schema is visible.
+
+**3D → sprite art.** `Scene3DSpriteRenderer` (HypeCore/Rendering, macOS)
+loads a `model3D` asset (the USDZ companion for GLB) through
+`Scene3DAssetLoader` into a private temp directory, frames its bounding
+box with an orthographic camera, and snapshots it with `SCNRenderer` over a
+clear background — one view or an N-frame turntable (≤ 16 frames, ≤ 1024 px).
+The authoring-only `render_3d_model_to_sprite` tool stores the PNGs as
+`imageTexture` assets tagged `rendered-from-3d`, so Meshy generations can
+become sprite-scene art. It never touches the network.
 
 ---
 

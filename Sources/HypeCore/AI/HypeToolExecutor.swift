@@ -3938,6 +3938,12 @@ public struct HypeToolExecutor: Sendable {
             }
             return lines.joined(separator: "\n")
 
+        case "simulate_sprite_scene":
+            return await ArcadeExecutorBranches.executeSimulateSpriteScene(arguments: arguments, document: document)
+
+        case "render_3d_model_to_sprite":
+            return ArcadeExecutorBranches.executeRender3DModelToSprite(arguments: arguments, document: &document)
+
         case "get_scene_diagnostics":
             let areaName = arguments["sprite_area_name"] ?? ""
             guard let part = document.parts.first(where: { $0.partType == .spriteArea && $0.name.lowercased() == areaName.lowercased() }) else {

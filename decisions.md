@@ -151,6 +151,43 @@ document semantics.
 - Consistent with the existing "intent outranks template defaults" and "fail
   closed" guardrails in the AI and SpriteKit tooling sections above.
 
+## Sprite Gameplay Runtime Guardrails
+
+- Browse-mode sprite gameplay is play-session state, not authoring. Live
+  sprite-area scenes and globals produced by sprite dispatches live in the
+  canvas's `SpritePlaySession`s; the document is written only when a
+  persisted field changes. Playing must never dirty, autosave or
+  undo-register a stack. Leaving browse mode or the card restores the
+  authored scene; an authoring edit to a running scene drops the session
+  and wins.
+- Script results reconcile against the snapshot the dispatch started from.
+  `SceneBridge` must never stamp simulation-owned properties (position,
+  rotation, alpha, hidden, velocity, angular velocity) that the script did
+  not change, and must not rebuild the scene for spawns or removals.
+- Sprite events are dispatched one at a time per sprite area, each
+  snapshotting after the previous result was applied. Gameplay dispatches
+  use `publishesDocumentChange: false` and `progressivePublish: false`.
+- Read-only runtime lookups (status, cancel) use
+  `StackRuntimeRegistry.existingRuntime(stackID:)`; only dispatch paths may
+  call `runtime(for:)`, which replaces the runtime's document.
+- A handler's sprite-area mutation batch is flushed and reset around every
+  nested handler call and `send`, so callee and caller always see each
+  other's sprite changes.
+- While a gameplay dispatch runs, the runtime suppresses *all* progressive
+  publishes (the flag is runtime-wide, not per task); a request, listener or
+  timer callback that re-enters the actor during that window updates only the
+  runtime's copy and reaches the UI with the next result. Accepted: gameplay
+  handlers are short.
+- `render_3d_model_to_sprite` renders untrusted model bytes. Loaders may
+  follow texture references inside OBJ/DAE/USDZ files to local paths; the
+  output is only an image asset in the same stack, the temp directory is
+  private and removed, and size/frame caps bound the work. Do not widen it to
+  write anywhere else or to take file paths.
+- Game logic shipped as samples or patterns must be plain HypeTalk that
+  passes the parser and plays headlessly under `SpriteSceneSimulator`
+  tests; new sample art must be original (no recreations of existing games'
+  characters, names or look).
+
 ## Runtime And Provider Guardrails
 
 - Runtime behavior should be available through explicit provider abstractions so app-facing code can use real AppKit, audio, speech, AI, network, and file-system services while tests can use deterministic fakes.

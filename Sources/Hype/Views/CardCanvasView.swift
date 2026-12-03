@@ -1111,7 +1111,15 @@ struct CardCanvasView: NSViewRepresentable {
             dispatchMessageToCard(message, params: [], mouseX: mouseX, mouseY: mouseY)
         }
 
-        func dispatchMessageToCard(_ message: String, params: [Value], mouseX: Double = 0, mouseY: Double = 0) {
+        func dispatchMessageToCard(
+            _ message: String,
+            params: [Value],
+            mouseX: Double = 0,
+            mouseY: Double = 0,
+            publishesDocumentChange: Bool = true,
+            progressivePublish: Bool = true,
+            completion: (@MainActor () -> Void)? = nil
+        ) {
             let cardId = parent.currentCardId
             dispatchThroughRuntime(
                 message: message,
@@ -1120,7 +1128,10 @@ struct CardCanvasView: NSViewRepresentable {
                 currentCardId: cardId,
                 mouseX: mouseX,
                 mouseY: mouseY,
-                scriptContext: nil
+                scriptContext: nil,
+                publishesDocumentChange: publishesDocumentChange,
+                progressivePublish: progressivePublish,
+                completion: completion
             )
         }
 
@@ -1139,6 +1150,8 @@ struct CardCanvasView: NSViewRepresentable {
             mouseY: Double = 0,
             scriptContext: ScriptDispatchContext? = nil,
             preservingLiveControlValueFor preservedControlPartId: UUID? = nil,
+            publishesDocumentChange: Bool = true,
+            progressivePublish: Bool = true,
             completion: (@MainActor () -> Void)? = nil
         ) {
             let cardId = parent.currentCardId
@@ -1152,6 +1165,8 @@ struct CardCanvasView: NSViewRepresentable {
                 mouseY: mouseY,
                 scriptContext: scriptContext,
                 preservingLiveControlValueFor: preservedControlPartId,
+                publishesDocumentChange: publishesDocumentChange,
+                progressivePublish: progressivePublish,
                 completion: completion
             )
         }
@@ -1281,7 +1296,9 @@ struct CardCanvasView: NSViewRepresentable {
         }
 
         func dispatchIdleBurst(cardTargetId: UUID, includeCardTarget: Bool, partTargetIds: [UUID]) {
-            let snapshot = parent.document.document
+            // The canvas document carries live play-session state (sprite
+            // scenes, globals), which idle handlers must see too.
+            let snapshot = nsView?.document ?? parent.document.document
             let config = runtimeConfiguration()
             Task {
                 let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
@@ -1304,7 +1321,11 @@ struct CardCanvasView: NSViewRepresentable {
         /// side-effect surface an ExecutionResult can carry and
         /// applies it to SwiftUI state, AppKit, and the notification
         /// center.
-        private func applyDispatchResult(_ result: ExecutionResult, preservingLiveControlValueFor preservedControlPartId: UUID? = nil) {
+        private func applyDispatchResult(
+            _ result: ExecutionResult,
+            preservingLiveControlValueFor preservedControlPartId: UUID? = nil,
+            runtimeBaselines: [UUID: CardCanvasNSView.RuntimeSceneBaseline] = [:]
+        ) {
             switch result.status {
             case .completed, .passed:
                 // Apply document modifications from script. This is
@@ -1313,7 +1334,25 @@ struct CardCanvasView: NSViewRepresentable {
                 // document snapshot and returns a mutated copy in
                 // `result.modifiedDocument`; writing it back is what
                 // makes the mutation actually visible.
-                if var modified = result.modifiedDocument {
+                var resultDocument = result.modifiedDocument
+                // Browse-mode gameplay: live sprite scene state becomes
+                // play-session state on the canvas, not a document edit.
+                if var modified = resultDocument, !runtimeBaselines.isEmpty, let nsView {
+                    modified = nsView.absorbSpritePlayState(from: modified, authored: parent.document.document)
+                    if modified.persistedStateEquals(parent.document.document) {
+                        // Nothing persisted changed: refresh the canvas from
+                        // the (session-overlaid) authored document and
+                        // reconcile the live scenes; no document write.
+                        // No card redraw: nothing the card draws changed, and
+                        // the sprite area's SKView renders itself.
+                        nsView.document = parent.document.document
+                        nsView.applyRuntimeSpriteResult(baselines: runtimeBaselines)
+                        resultDocument = nil
+                    } else {
+                        resultDocument = modified
+                    }
+                }
+                if var modified = resultDocument {
                     if let preservedControlPartId,
                        let liveValue = parent.document.document.parts.first(where: { $0.id == preservedControlPartId })?.controlValue {
                         modified.updatePart(id: preservedControlPartId) { $0.controlValue = liveValue }
@@ -1337,6 +1376,10 @@ struct CardCanvasView: NSViewRepresentable {
                     parent.document.document = modified
                     nsView?.document = modified
                     nsView?.needsDisplay = true
+                    // Reconcile live sprite scenes now, against the snapshot this
+                    // dispatch started from, so the next sprite dispatch snapshots
+                    // a scene that already reflects this result.
+                    nsView?.applyRuntimeSpriteResult(baselines: runtimeBaselines)
                 }
                 // Handle "show all cards" — cycle through every card with a delay
                 if result.showAllCards {
@@ -1534,6 +1577,8 @@ struct CardCanvasView: NSViewRepresentable {
             mouseY: Double,
             scriptContext: ScriptDispatchContext?,
             preservingLiveControlValueFor preservedControlPartId: UUID? = nil,
+            publishesDocumentChange: Bool = true,
+            progressivePublish: Bool = true,
             completion: (@MainActor () -> Void)? = nil
         ) {
             // In browse mode, fold live SKNode state (positions/velocities updated
@@ -1541,13 +1586,27 @@ struct CardCanvasView: NSViewRepresentable {
             // so HypeTalk property reads see physically-accurate values rather than
             // the frozen authored positions in the document. In edit mode, use the
             // plain document so authored values stay authoritative and tests are stable.
+            //
+            // The merged scenes double as the reconcile baseline: when the result
+            // comes back, SceneBridge diffs against exactly what the script saw, so
+            // only the script's own changes are applied to live nodes.
             let isBrowseMode = CardCanvasNSView.allowsRuntimeInteraction(
                 currentTool: parent.currentTool,
                 runtimeModeEnabled: parent.document.document.stack.runtimeModeEnabled
             )
-            let snapshot = isBrowseMode
-                ? (nsView?.liveAccurateSnapshot() ?? parent.document.document)
-                : parent.document.document
+            let snapshot: HypeDocument
+            let baselines: [UUID: CardCanvasNSView.RuntimeSceneBaseline]
+            if isBrowseMode, let nsView {
+                (snapshot, baselines) = nsView.liveAccurateSnapshotAndBaselines()
+            } else {
+                snapshot = parent.document.document
+                baselines = [:]
+            }
+            // While sprite scenes are live this canvas applies the result
+            // itself (live scene state becomes play-session state), so the
+            // runtime's end-of-dispatch re-publish would only write that
+            // state into the authored document behind the session's back.
+            let publishesDocumentChange = publishesDocumentChange && baselines.isEmpty
             let config = runtimeConfiguration()
             Task {
                 let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
@@ -1558,10 +1617,16 @@ struct CardCanvasView: NSViewRepresentable {
                     currentCardId: currentCardId,
                     mouseX: mouseX,
                     mouseY: mouseY,
-                    scriptContext: scriptContext
+                    scriptContext: scriptContext,
+                    publishesDocumentChange: publishesDocumentChange,
+                    progressivePublish: progressivePublish
                 )
                 await MainActor.run {
-                    self.applyDispatchResult(result, preservingLiveControlValueFor: preservedControlPartId)
+                    self.applyDispatchResult(
+                        result,
+                        preservingLiveControlValueFor: preservedControlPartId,
+                        runtimeBaselines: baselines
+                    )
                     completion?()
                 }
             }
@@ -1746,7 +1811,109 @@ class CardCanvasNSView: NSView {
         case appendSelectionKeepPlacementTool
     }
 
-    var document: HypeDocument = HypeDocument()
+    /// The document this canvas renders and dispatches against: the
+    /// authored document with each live sprite area's play-session scene
+    /// substituted (see `SpritePlaySession`). Every assignment re-applies
+    /// the sessions, so writes of the authored document from SwiftUI, the
+    /// coordinator or AI tools keep showing the running game.
+    var document: HypeDocument {
+        get { storedDocument }
+        set { storedDocument = applyingSpritePlaySessions(to: newValue) }
+    }
+    private var storedDocument = HypeDocument()
+
+    /// Browse-mode gameplay state for one sprite area. While a stack is
+    /// played, scripts move, spawn and remove sprites many times a second;
+    /// that state lives here instead of in the document, so playing never
+    /// dirties, autosaves or undo-registers the stack, and leaving browse
+    /// mode (or the card) restores the authored scene. `authoredSceneSpec`
+    /// is the part's stored JSON when the session began: if the authored
+    /// spec changes (an AI tool or the inspector edits the scene while it
+    /// runs) the session is dropped and the authored edit wins.
+    struct SpritePlaySession: Equatable {
+        var authoredSceneSpec: String
+        var liveSceneSpec: String
+    }
+    private(set) var spritePlaySessions: [UUID: SpritePlaySession] = [:]
+    /// HypeTalk globals written by gameplay dispatches while sessions are
+    /// active. Globals are session-only state (never persisted), but they
+    /// travel in the document; keeping play-time changes here avoids a
+    /// document write — and a full SwiftUI window update — every frame.
+    private var playSessionGlobals: [String: String]?
+
+    private func applyingSpritePlaySessions(to authored: HypeDocument) -> HypeDocument {
+        guard !spritePlaySessions.isEmpty || playSessionGlobals != nil else { return authored }
+        var adjusted = authored
+        if let playSessionGlobals {
+            adjusted.scriptGlobals.merge(playSessionGlobals) { _, session in session }
+        }
+        for (partId, session) in spritePlaySessions {
+            guard let index = adjusted.parts.firstIndex(where: { $0.id == partId }) else {
+                spritePlaySessions.removeValue(forKey: partId)
+                continue
+            }
+            guard adjusted.parts[index].sceneSpec == session.authoredSceneSpec else {
+                // The authored scene changed underneath the session (an
+                // authoring edit, or a runtime publish from another path):
+                // the document is now the source of truth, globals included.
+                spritePlaySessions.removeValue(forKey: partId)
+                playSessionGlobals = nil
+                adjusted.scriptGlobals = authored.scriptGlobals
+                continue
+            }
+            adjusted.parts[index].sceneSpec = session.liveSceneSpec
+        }
+        return adjusted
+    }
+
+    /// Move live sprite-area scene changes out of a runtime result into
+    /// play sessions, returning the result with those parts' authored
+    /// scene JSON restored. Only sprite areas with a live scene on this
+    /// canvas are absorbed; new sprite areas and every other change stay
+    /// in the result.
+    func absorbSpritePlayState(from result: HypeDocument, authored: HypeDocument) -> HypeDocument {
+        guard !spriteScenes.isEmpty else { return result }
+        var restored = result
+        if result.scriptGlobals != authored.scriptGlobals {
+            playSessionGlobals = result.scriptGlobals
+            restored.scriptGlobals = authored.scriptGlobals
+        }
+        for partId in spriteScenes.keys {
+            guard let authoredPart = authored.parts.first(where: { $0.id == partId }),
+                  let resultIndex = restored.parts.firstIndex(where: { $0.id == partId }) else { continue }
+            let liveJSON = restored.parts[resultIndex].sceneSpec
+            if liveJSON == authoredPart.sceneSpec {
+                spritePlaySessions.removeValue(forKey: partId)
+            } else {
+                spritePlaySessions[partId] = SpritePlaySession(
+                    authoredSceneSpec: authoredPart.sceneSpec,
+                    liveSceneSpec: liveJSON
+                )
+                restored.parts[resultIndex].sceneSpec = authoredPart.sceneSpec
+            }
+        }
+        return restored
+    }
+
+    func endSpritePlaySessions(partId: UUID? = nil) {
+        if let partId {
+            spritePlaySessions.removeValue(forKey: partId)
+            if !spritePlaySessions.isEmpty { return }
+        } else {
+            spritePlaySessions.removeAll()
+        }
+        // Last session ended: hand play-time globals back to the document
+        // once, so the message box / later handlers see them.
+        if let globals = playSessionGlobals {
+            playSessionGlobals = nil
+            // Deferred: this can run inside a view-sync pass.
+            DispatchQueue.main.async { [weak coordinator] in
+                guard let coordinator,
+                      coordinator.parent.document.document.scriptGlobals != globals else { return }
+                coordinator.parent.document.document.scriptGlobals.merge(globals) { _, session in session }
+            }
+        }
+    }
     var currentCardId: UUID = UUID()
     var currentTool: ToolName = .browse
     var selectedPartIds: Set<UUID> = []
@@ -2234,6 +2401,16 @@ class CardCanvasNSView: NSView {
     }
     private var pendingSceneLoads: Set<SpriteLifecycleDispatchKey> = []
     private var frameUpdateDispatchInFlight: Set<UUID> = []
+    /// Per sprite area FIFO of gameplay dispatches (see
+    /// `enqueueSpriteDispatch`). One dispatch runs at a time per area.
+    fileprivate var spriteDispatchQueues: [UUID: [PendingSpriteDispatch]] = [:]
+    fileprivate var spriteDispatchBusy: Set<UUID> = []
+    /// Bumped when a sprite area's queue is cleared while a dispatch is in
+    /// flight; a completion from an older generation no longer releases the
+    /// queue (so a stale dispatch can't let two run at once).
+    fileprivate var spriteDispatchGenerations: [UUID: Int] = [:]
+    /// Frame-loop health counters per sprite area (debug bridge).
+    var spriteRuntimeMetrics: [UUID: SpriteRuntimeMetrics] = [:]
     private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, context: ScriptDispatchContext, hasHandler: Bool)] = [:]
     private var frameUpdateDispatchSignatures: [UUID: String] = [:]
     /// Circuit-breaks a sprite area after a script runtime error until
@@ -2463,6 +2640,10 @@ class CardCanvasNSView: NSView {
                 }
             }
 
+            // Held-key state for `keyIsDown()` / `the keysDown`.
+            if !spriteViews.isEmpty {
+                SpriteKeyboardState.shared.press(HypeKeyInput.normalizedName(for: event))
+            }
             // Forward key events to active sprite scenes
             for (_, skView) in spriteViews {
                 if let scene = skView.scene as? HypeSKScene {
@@ -2543,6 +2724,7 @@ class CardCanvasNSView: NSView {
     override func keyUp(with event: NSEvent) {
         let toolState = effectiveMouseToolState
         if toolState.category == .browse {
+            SpriteKeyboardState.shared.release(HypeKeyInput.normalizedName(for: event))
             // Forward key-up events to active sprite scenes
             for (_, skView) in spriteViews {
                 if let scene = skView.scene as? HypeSKScene {
@@ -2552,6 +2734,28 @@ class CardCanvasNSView: NSView {
             return
         }
         super.keyUp(with: event)
+    }
+
+    private func observeSpriteKeyWindow(_ newWindow: NSWindow?) {
+        if let window {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: window)
+        }
+        if let newWindow {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(spriteWindowDidResignKey(_:)),
+                name: NSWindow.didResignKeyNotification,
+                object: newWindow
+            )
+        } else {
+            SpriteKeyboardState.shared.releaseAll()
+        }
+    }
+
+    /// Keys released while another window has focus never reach us, so
+    /// drop all held-key state when this window stops being key.
+    @objc private func spriteWindowDidResignKey(_ note: Notification) {
+        SpriteKeyboardState.shared.releaseAll()
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -3741,6 +3945,7 @@ class CardCanvasNSView: NSView {
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
+        observeSpriteKeyWindow(newWindow)
         if newWindow == nil {
             stopIdleTimer()
             mouseStillDownTimer?.invalidate()
@@ -5830,7 +6035,20 @@ class CardCanvasNSView: NSView {
     /// included unchanged. The returned `HypeDocument` is **never** written
     /// back into `document` — it is purely transient for one dispatch cycle.
     func liveAccurateSnapshot() -> HypeDocument {
+        liveAccurateSnapshotAndBaselines().document
+    }
+
+    /// The live scene a runtime dispatch started from, per sprite area.
+    /// Handed back with the dispatch result so `SceneBridge` can diff the
+    /// script's result against exactly what the script saw.
+    struct RuntimeSceneBaseline {
+        var activeSceneID: UUID?
+        var scene: SceneSpec
+    }
+
+    func liveAccurateSnapshotAndBaselines() -> (document: HypeDocument, baselines: [UUID: RuntimeSceneBaseline]) {
         var snapshot = document
+        var baselines: [UUID: RuntimeSceneBaseline] = [:]
         for (partId, scene) in spriteScenes {
             guard let registry = scene.registry,
                   !registry.allIDs().isEmpty else { continue }
@@ -5843,17 +6061,34 @@ class CardCanvasNSView: NSView {
                 sceneHeight: sceneHeight
             )
             areaSpec.setActiveScene(mergedScene)
+            baselines[partId] = RuntimeSceneBaseline(activeSceneID: areaSpec.activeSceneID, scene: mergedScene)
             snapshot.updatePart(id: partId) { part in
                 part.setSpriteAreaSpec(areaSpec)
             }
         }
-        return snapshot
+        return (snapshot, baselines)
+    }
+
+    /// Baselines for the reconcile pass currently running (see
+    /// `applyRuntimeSpriteResult`). Empty outside that call.
+    private var pendingRuntimeBaselines: [UUID: RuntimeSceneBaseline] = [:]
+
+    /// Apply a runtime dispatch result to the live sprite scenes right
+    /// away, diffing against the snapshot the dispatch started from.
+    func applyRuntimeSpriteResult(baselines: [UUID: RuntimeSceneBaseline]) {
+        guard !baselines.isEmpty, !spriteViews.isEmpty else { return }
+        pendingRuntimeBaselines = baselines
+        defer { pendingRuntimeBaselines.removeAll() }
+        updateSpriteViews()
     }
 
     // MARK: - Sprite View Management
 
     func releasePartRuntimeResources(partId: UUID) {
         GIFAnimator.shared.remove(partId: partId)
+        clearSpriteDispatchQueue(partId: partId)
+        spriteRuntimeMetrics.removeValue(forKey: partId)
+        endSpritePlaySessions(partId: partId)
 
         if let skView = spriteViews[partId] {
             skView.presentScene(nil)
@@ -5921,6 +6156,10 @@ class CardCanvasNSView: NSView {
             frameUpdateDispatchPayloads.removeAll()
             frameUpdateDispatchSignatures.removeAll()
             blockedSpriteDispatchSignatures.removeAll()
+            clearSpriteDispatchQueue()
+            spriteRuntimeMetrics.removeAll()
+            SpriteKeyboardState.shared.releaseAll()
+            endSpritePlaySessions()
             return
         }
 
@@ -5972,7 +6211,13 @@ class CardCanvasNSView: NSView {
                     if let bridge = spriteBridges[part.id],
                        let scene = spriteScenes[part.id],
                        let spec = part.activeSceneSpec {
-                        let previousSpec = previousActiveSceneSpec(for: part)
+                        let previousSpec: SceneSpec?
+                        if let baseline = pendingRuntimeBaselines[part.id],
+                           baseline.activeSceneID == part.activeSceneID {
+                            previousSpec = baseline.scene
+                        } else {
+                            previousSpec = previousActiveSceneSpec(for: part)
+                        }
                         let needsRebuild = bridge.applyLiveUpdates(
                             spec: spec,
                             previousSpec: previousSpec,
@@ -6266,6 +6511,7 @@ class CardCanvasNSView: NSView {
         let signature = frameUpdateDispatchSignature(for: part)
         blockedSpriteDispatchSignatures[partId] = signature
         frameUpdateDispatchInFlight.remove(partId)
+        clearSpriteDispatchQueue(partId: partId, includingInFlight: false)
         HypeLogger.shared.warn(
             "Disabled SpriteKit event dispatch for sprite area '\(part.name)' after script error in \(error.handler). Edit or rebuild the scene script to resume gameplay dispatch.",
             source: "SpriteKit"
@@ -7016,6 +7262,9 @@ extension CardCanvasNSView: SpriteEventDelegate {
     func spriteScene(_ scene: HypeSKScene, didReceiveEvent event: SpriteEvent) {
         // Find the spriteArea part ID that owns this scene
         guard let partId = spriteScenes.first(where: { $0.value === scene })?.key else { return }
+        if case .frameUpdate = event {
+            spriteRuntimeMetrics[partId, default: SpriteRuntimeMetrics()].renderedFrames += 1
+        }
         guard !spriteDispatchIsBlocked(for: partId) else { return }
 
         // Record scene-local mouse position for any pointer-carrying
@@ -7032,24 +7281,25 @@ extension CardCanvasNSView: SpriteEventDelegate {
             break
         }
 
+        // Every gameplay dispatch below goes through the per-area serial
+        // queue (`enqueueSpriteDispatch`): the next one snapshots the live
+        // scene only after the previous result has been applied, so
+        // concurrent events can no longer overwrite each other's changes.
+        // `publishesDocumentChange: false` — this canvas applies the result
+        // itself; re-publishing it would re-encode the whole document on
+        // the main thread for every frame.
         switch event {
         case .mouseDown(let nodeId, let pos):
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
-                coordinator?.dispatchMessage("mouseDown", to: payload.targetId, params: [], mouseX: pos.x, mouseY: pos.y, scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("mouseDown", to: partId, mouseX: pos.x, mouseY: pos.y)
+            enqueueSpriteDispatch(partId: partId, coalesceKey: nil) { [weak self] done in
+                self?.dispatchSpriteMessage("mouseDown", partId: partId, nodeId: nodeId, params: [], mouse: pos, completion: done)
             }
         case .mouseUp(let nodeId, let pos):
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
-                coordinator?.dispatchMessage("mouseUp", to: payload.targetId, params: [], mouseX: pos.x, mouseY: pos.y, scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("mouseUp", to: partId, mouseX: pos.x, mouseY: pos.y)
+            enqueueSpriteDispatch(partId: partId, coalesceKey: nil) { [weak self] done in
+                self?.dispatchSpriteMessage("mouseUp", partId: partId, nodeId: nodeId, params: [], mouse: pos, completion: done)
             }
         case .mouseDragged(let nodeId, let pos):
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
-                coordinator?.dispatchMessage("mouseDragged", to: payload.targetId, params: [], mouseX: pos.x, mouseY: pos.y, scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("mouseDragged", to: partId, mouseX: pos.x, mouseY: pos.y)
+            enqueueSpriteDispatch(partId: partId, coalesceKey: "mouseDragged") { [weak self] done in
+                self?.dispatchSpriteMessage("mouseDragged", partId: partId, nodeId: nodeId, params: [], mouse: pos, completion: done)
             }
         case .mouseWithin(let nodeId, let pos):
             // Publish the hovered-sprite name so scripts can check
@@ -7065,27 +7315,30 @@ extension CardCanvasNSView: SpriteEventDelegate {
             } else {
                 SpriteSceneMouseState.shared.hoveredSprite = ""
             }
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
-                coordinator?.dispatchMessage("mouseWithin", to: payload.targetId, params: [], mouseX: pos.x, mouseY: pos.y, scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("mouseWithin", to: partId, mouseX: pos.x, mouseY: pos.y)
+            if let context = spriteDispatchContext(for: partId, nodeId: nodeId)?.context,
+               !spriteHierarchyHasHandler(named: "mouseWithin", partId: partId, scriptContext: context) {
+                return
+            }
+            enqueueSpriteDispatch(partId: partId, coalesceKey: "mouseWithin") { [weak self] done in
+                self?.dispatchSpriteMessage("mouseWithin", partId: partId, nodeId: nodeId, params: [], mouse: pos, completion: done)
             }
         case .keyDown(let characters, _):
-            if let payload = spriteDispatchContext(for: partId) {
-                coordinator?.dispatchMessage("keyDown", to: payload.targetId, params: [characters], scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("keyDown", to: partId, params: [characters])
-            }
-            if !characters.isEmpty {
-                coordinator?.dispatchMessageToCard("keyDown", params: [characters])
+            // A held key auto-repeats; drop a repeat while the same key's
+            // keyDown is still waiting in the queue.
+            enqueueSpriteDispatch(partId: partId, coalesceKey: "keyDown:\(characters)") { [weak self] done in
+                guard let self else { done(); return }
+                self.dispatchSpriteMessage("keyDown", partId: partId, nodeId: nil, params: [characters], mouse: nil) { [weak self] in
+                    guard let self, !characters.isEmpty, let coordinator = self.coordinator else { done(); return }
+                    coordinator.dispatchMessageToCard("keyDown", params: [characters], publishesDocumentChange: false, progressivePublish: false, completion: done)
+                }
             }
         case .keyUp(let characters, _):
-            if let payload = spriteDispatchContext(for: partId) {
-                coordinator?.dispatchMessage("keyUp", to: payload.targetId, params: [characters], scriptContext: payload.context)
-            } else {
-                coordinator?.dispatchMessage("keyUp", to: partId, params: [characters])
+            enqueueSpriteDispatch(partId: partId, coalesceKey: nil) { [weak self] done in
+                self?.dispatchSpriteMessage("keyUp", partId: partId, nodeId: nil, params: [characters], mouse: nil, completion: done)
             }
-        case .contactBegan(let nodeA, let nodeB):
+        case .contactBegan(let nodeA, let nodeB), .contactEnded(let nodeA, let nodeB):
+            let message: String
+            if case .contactBegan = event { message = "beginContact" } else { message = "endContact" }
             let nodeNames: [UUID: String] = {
                 guard let part = document.parts.first(where: { $0.id == partId }),
                       let scene = part.activeSceneSpec else { return [:] }
@@ -7094,26 +7347,14 @@ extension CardCanvasNSView: SpriteEventDelegate {
                     nodeB: scene.node(id: nodeB)?.name ?? "",
                 ]
             }()
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeA) {
-                coordinator?.dispatchMessage("beginContact", to: payload.targetId, params: [nodeNames[nodeB] ?? ""], scriptContext: payload.context)
-            }
-            if nodeB != nodeA, let payload = spriteDispatchContext(for: partId, nodeId: nodeB) {
-                coordinator?.dispatchMessage("beginContact", to: payload.targetId, params: [nodeNames[nodeA] ?? ""], scriptContext: payload.context)
-            }
-        case .contactEnded(let nodeA, let nodeB):
-            let nodeNames: [UUID: String] = {
-                guard let part = document.parts.first(where: { $0.id == partId }),
-                      let scene = part.activeSceneSpec else { return [:] }
-                return [
-                    nodeA: scene.node(id: nodeA)?.name ?? "",
-                    nodeB: scene.node(id: nodeB)?.name ?? "",
-                ]
-            }()
-            if let payload = spriteDispatchContext(for: partId, nodeId: nodeA) {
-                coordinator?.dispatchMessage("endContact", to: payload.targetId, params: [nodeNames[nodeB] ?? ""], scriptContext: payload.context)
-            }
-            if nodeB != nodeA, let payload = spriteDispatchContext(for: partId, nodeId: nodeB) {
-                coordinator?.dispatchMessage("endContact", to: payload.targetId, params: [nodeNames[nodeA] ?? ""], scriptContext: payload.context)
+            enqueueSpriteDispatch(partId: partId, coalesceKey: nil) { [weak self] done in
+                guard let self else { done(); return }
+                let nameA = nodeNames[nodeA] ?? ""
+                let nameB = nodeNames[nodeB] ?? ""
+                self.dispatchSpriteContact(message, partId: partId, nodeId: nodeA, otherName: nameB) { [weak self] in
+                    guard let self, nodeB != nodeA else { done(); return }
+                    self.dispatchSpriteContact(message, partId: partId, nodeId: nodeB, otherName: nameA, completion: done)
+                }
             }
         case .frameUpdate(let deltaTime):
             let toolState = effectiveMouseToolState
@@ -7122,6 +7363,7 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 return
             }
             guard !frameUpdateDispatchInFlight.contains(partId) else {
+                spriteRuntimeMetrics[partId, default: SpriteRuntimeMetrics()].skippedFrameUpdates += 1
                 return
             }
             if frameUpdateDispatchPayloads[partId] == nil,
@@ -7130,7 +7372,7 @@ extension CardCanvasNSView: SpriteEventDelegate {
             }
             guard let payload = frameUpdateDispatchPayloads[partId],
                   payload.hasHandler,
-                  let coordinator else {
+                  coordinator != nil else {
                 return
             }
 
@@ -7139,26 +7381,37 @@ extension CardCanvasNSView: SpriteEventDelegate {
             // inside `on frameUpdate` handlers. Without this the
             // dispatch defaults to (0, 0) and scripts that compute
             // cursor-vs-sprite distance every frame silently compare
-            // against the scene origin — e.g. the AI-generated
-            // "accelerate the ball when the cursor touches it"
-            // pattern appeared completely dead because the condition
-            // `sqrt(dx*dx + dy*dy) < 20` measured the distance from
-            // the ball to (0,0), not to the cursor.
-            let mousePos = lastSceneMousePosition[partId]
-            let mouseX = mousePos?.x ?? 0
-            let mouseY = mousePos?.y ?? 0
+            // against the scene origin.
             frameUpdateDispatchInFlight.insert(partId)
-            coordinator.dispatchMessage(
-                "frameUpdate",
-                to: payload.targetId,
-                params: [String(deltaTime)],
-                mouseX: mouseX,
-                mouseY: mouseY,
-                scriptContext: payload.context,
-                completion: { [weak self] in
+            enqueueSpriteDispatch(partId: partId, coalesceKey: "frameUpdate") { [weak self] done in
+                guard let self, let coordinator = self.coordinator,
+                      let payload = self.frameUpdateDispatchPayloads[partId] else {
                     self?.frameUpdateDispatchInFlight.remove(partId)
+                    done()
+                    return
                 }
-            )
+                let mousePos = self.lastSceneMousePosition[partId]
+                let started = CACurrentMediaTime()
+                coordinator.dispatchMessage(
+                    "frameUpdate",
+                    to: payload.targetId,
+                    params: [String(deltaTime)],
+                    mouseX: mousePos?.x ?? 0,
+                    mouseY: mousePos?.y ?? 0,
+                    scriptContext: payload.context,
+                    publishesDocumentChange: false,
+                    progressivePublish: false,
+                    completion: { [weak self] in
+                        if let self {
+                            self.frameUpdateDispatchInFlight.remove(partId)
+                            var metrics = self.spriteRuntimeMetrics[partId, default: SpriteRuntimeMetrics()]
+                            metrics.recordFrameUpdate(milliseconds: (CACurrentMediaTime() - started) * 1000)
+                            self.spriteRuntimeMetrics[partId] = metrics
+                        }
+                        done()
+                    }
+                )
+            }
         case .sceneDidLoad:
             // Lifecycle events are now dispatched directly from rebuildSpriteScene()
             // This case is kept for completeness but should not fire in normal flow
@@ -7175,5 +7428,345 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 coordinator?.dispatchMessage("actionFinished", to: partId, params: [name])
             }
         }
+    }
+}
+
+
+// MARK: - Serialized sprite gameplay dispatch
+
+/// One queued sprite gameplay dispatch. `run` must call its completion
+/// exactly once, after the dispatch result has been applied.
+struct PendingSpriteDispatch {
+    var coalesceKey: String?
+    var run: (@escaping @MainActor () -> Void) -> Void
+}
+
+/// Frame-loop health for one sprite area, surfaced by `debug/spriteState`.
+struct SpriteRuntimeMetrics: Equatable {
+    var renderedFrames = 0
+    var frameUpdateDispatches = 0
+    var skippedFrameUpdates = 0
+    var lastFrameUpdateMilliseconds = 0.0
+    var averageFrameUpdateMilliseconds = 0.0
+    var maxFrameUpdateMilliseconds = 0.0
+
+    mutating func recordFrameUpdate(milliseconds: Double) {
+        frameUpdateDispatches += 1
+        lastFrameUpdateMilliseconds = milliseconds
+        maxFrameUpdateMilliseconds = max(maxFrameUpdateMilliseconds, milliseconds)
+        // Exponential moving average so the figure tracks current load.
+        averageFrameUpdateMilliseconds = frameUpdateDispatches == 1
+            ? milliseconds
+            : averageFrameUpdateMilliseconds * 0.9 + milliseconds * 0.1
+    }
+}
+
+extension CardCanvasNSView {
+    /// Queue a sprite gameplay dispatch for `partId`. Dispatches for one
+    /// sprite area run strictly one at a time, and each takes its live
+    /// snapshot only when it starts — after the previous result has been
+    /// applied — so a keyDown, a contact and a frameUpdate can no longer
+    /// race and overwrite each other's changes. A non-nil `coalesceKey`
+    /// drops the new dispatch when one with the same key is already
+    /// waiting (frameUpdate, mouse moves, key auto-repeat).
+    func enqueueSpriteDispatch(
+        partId: UUID,
+        coalesceKey: String?,
+        run: @escaping (@escaping @MainActor () -> Void) -> Void
+    ) {
+        if let coalesceKey,
+           spriteDispatchQueues[partId]?.contains(where: { $0.coalesceKey == coalesceKey }) == true {
+            return
+        }
+        spriteDispatchQueues[partId, default: []].append(PendingSpriteDispatch(coalesceKey: coalesceKey, run: run))
+        pumpSpriteDispatchQueue(partId: partId)
+    }
+
+    private func pumpSpriteDispatchQueue(partId: UUID) {
+        guard !spriteDispatchBusy.contains(partId),
+              var queue = spriteDispatchQueues[partId],
+              !queue.isEmpty else { return }
+        let next = queue.removeFirst()
+        spriteDispatchQueues[partId] = queue.isEmpty ? nil : queue
+        spriteDispatchBusy.insert(partId)
+        let generation = spriteDispatchGenerations[partId, default: 0]
+        var finished = false
+        next.run { [weak self] in
+            guard !finished else { return }
+            finished = true
+            guard let self,
+                  self.spriteDispatchGenerations[partId, default: 0] == generation else { return }
+            self.spriteDispatchBusy.remove(partId)
+            self.pumpSpriteDispatchQueue(partId: partId)
+        }
+    }
+
+    /// Drop queued (not yet started) sprite dispatches. A dispatch that is
+    /// already running still completes and releases the queue.
+    func clearSpriteDispatchQueue(partId: UUID? = nil, includingInFlight: Bool = true) {
+        if let partId {
+            spriteDispatchQueues.removeValue(forKey: partId)
+            if includingInFlight, spriteDispatchBusy.remove(partId) != nil {
+                spriteDispatchGenerations[partId, default: 0] += 1
+            }
+        } else {
+            spriteDispatchQueues.removeAll()
+            if includingInFlight {
+                for busy in spriteDispatchBusy { spriteDispatchGenerations[busy, default: 0] += 1 }
+                spriteDispatchBusy.removeAll()
+            }
+        }
+    }
+
+    fileprivate func dispatchSpriteMessage(
+        _ message: String,
+        partId: UUID,
+        nodeId: UUID?,
+        params: [Value],
+        mouse: PointSpec?,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard let coordinator else { completion(); return }
+        // Gameplay messages (clicks included) publish only their final
+        // result, which this canvas applies as play-session state. A
+        // mid-handler publish would write live sprite state into the
+        // authored document and race the session.
+        let progressive = false
+        if let payload = spriteDispatchContext(for: partId, nodeId: nodeId) {
+            coordinator.dispatchMessage(
+                message,
+                to: payload.targetId,
+                params: params,
+                mouseX: mouse?.x ?? 0,
+                mouseY: mouse?.y ?? 0,
+                scriptContext: payload.context,
+                publishesDocumentChange: false,
+                progressivePublish: progressive,
+                completion: completion
+            )
+        } else {
+            coordinator.dispatchMessage(
+                message,
+                to: partId,
+                params: params,
+                mouseX: mouse?.x ?? 0,
+                mouseY: mouse?.y ?? 0,
+                publishesDocumentChange: false,
+                progressivePublish: progressive,
+                completion: completion
+            )
+        }
+    }
+
+    fileprivate func dispatchSpriteContact(
+        _ message: String,
+        partId: UUID,
+        nodeId: UUID,
+        otherName: String,
+        completion: @escaping @MainActor () -> Void
+    ) {
+        guard let coordinator,
+              let payload = spriteDispatchContext(for: partId, nodeId: nodeId) else {
+            completion()
+            return
+        }
+        coordinator.dispatchMessage(
+            message,
+            to: payload.targetId,
+            params: [otherName],
+            scriptContext: payload.context,
+            publishesDocumentChange: false,
+            progressivePublish: false,
+            completion: completion
+        )
+    }
+}
+
+
+// MARK: - Debug-bridge sprite automation
+
+extension CardCanvasNSView {
+    /// Resolve a live sprite area by part name (case-insensitive); nil
+    /// name → the first live sprite area.
+    private func debugSpriteAreaId(named name: String?) -> UUID? {
+        let live = spriteScenes.keys.compactMap { id in document.parts.first(where: { $0.id == id }) }
+        if let name, !name.isEmpty {
+            return live.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.id
+        }
+        return live.sorted { $0.name < $1.name }.first?.id
+    }
+
+    /// Inject a key or mouse event into a live sprite scene through the
+    /// same path real input takes (held-key state + SpriteEvent).
+    func debugInjectSpriteInput(
+        area: String?,
+        key: String?,
+        phase: String,
+        x: Double?,
+        y: Double?
+    ) -> [String: Any] {
+        guard let partId = debugSpriteAreaId(named: area),
+              let scene = spriteScenes[partId] else {
+            return ["error": "No live sprite area\(area.map { " named \"\($0)\"" } ?? ""). Is the stack in browse mode?"]
+        }
+        let phase = phase.lowercased()
+        if let x, let y {
+            let point = PointSpec(x: x, y: y)
+            let nodeId = scene.hypeNodeId(atHypePoint: point)
+            switch phase {
+            case "down": spriteScene(scene, didReceiveEvent: .mouseDown(nodeId: nodeId, scenePosition: point))
+            case "up": spriteScene(scene, didReceiveEvent: .mouseUp(nodeId: nodeId, scenePosition: point))
+            case "move": spriteScene(scene, didReceiveEvent: .mouseWithin(nodeId: nodeId, scenePosition: point))
+            default:
+                spriteScene(scene, didReceiveEvent: .mouseDown(nodeId: nodeId, scenePosition: point))
+                spriteScene(scene, didReceiveEvent: .mouseUp(nodeId: nodeId, scenePosition: point))
+            }
+            return ["ok": true, "kind": "mouse", "phase": phase, "x": x, "y": y]
+        }
+        guard let key, !key.isEmpty else {
+            return ["error": "debug/spriteInput needs key or x/y"]
+        }
+        let name = SpriteKeyboardState.canonicalName(key)
+        switch phase {
+        case "down":
+            SpriteKeyboardState.shared.press(name)
+            spriteScene(scene, didReceiveEvent: .keyDown(characters: name, keyCode: 0))
+        case "up":
+            SpriteKeyboardState.shared.release(name)
+            spriteScene(scene, didReceiveEvent: .keyUp(characters: name, keyCode: 0))
+        default:
+            SpriteKeyboardState.shared.press(name)
+            spriteScene(scene, didReceiveEvent: .keyDown(characters: name, keyCode: 0))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self, weak scene] in
+                SpriteKeyboardState.shared.release(name)
+                guard let self, let scene else { return }
+                self.spriteScene(scene, didReceiveEvent: .keyUp(characters: name, keyCode: 0))
+            }
+        }
+        return ["ok": true, "kind": "key", "key": name, "phase": phase, "keysDown": SpriteKeyboardState.shared.keysDown]
+    }
+
+    /// Drive `frames` frameUpdates of `dt` seconds through the real
+    /// dispatch pipeline (canvas queue → runtime → reconcile), waiting for
+    /// each to finish. For automated play-testing when the window is not
+    /// on screen (SpriteKit only ticks visible views). SpriteKit physics
+    /// and actions do not advance; scripted motion does.
+    func debugStepSpriteFrames(area: String?, frames: Int, dt: Double, holdKeys: [String] = []) async -> [String: Any] {
+        guard let partId = debugSpriteAreaId(named: area),
+              let scene = spriteScenes[partId] else {
+            return ["error": "No live sprite area\(area.map { " named \"\($0)\"" } ?? ""). Is the stack in browse mode?"]
+        }
+        var completed = 0
+        let started = CACurrentMediaTime()
+        for _ in 0..<frames {
+            var waited = 0
+            while (frameUpdateDispatchInFlight.contains(partId) || spriteDispatchBusy.contains(partId)) && waited < 400 {
+                try? await Task.sleep(nanoseconds: 2_000_000)
+                waited += 1
+            }
+            guard spriteScenes[partId] === scene, !spriteDispatchIsBlocked(for: partId) else { break }
+            // Re-assert held keys every frame: an unattended window is not
+            // key, and resign-key notifications clear held-key state.
+            for key in holdKeys { SpriteKeyboardState.shared.press(key) }
+            spriteScene(scene, didReceiveEvent: .frameUpdate(deltaTime: dt))
+            completed += 1
+        }
+        var waited = 0
+        while (frameUpdateDispatchInFlight.contains(partId) || spriteDispatchBusy.contains(partId)) && waited < 1000 {
+            try? await Task.sleep(nanoseconds: 2_000_000)
+            waited += 1
+        }
+        for key in holdKeys { SpriteKeyboardState.shared.release(key) }
+        let seconds = CACurrentMediaTime() - started
+        return [
+            "ok": true,
+            "framesRequested": frames,
+            "framesDispatched": completed,
+            "wallSeconds": (seconds * 1000).rounded() / 1000,
+            "blocked": spriteDispatchIsBlocked(for: partId),
+        ]
+    }
+
+    /// Live state of a sprite area: nodes read from the SKNode tree (not
+    /// the document), frame-loop metrics and the last reconcile stats.
+    func debugSpriteState(area: String?, prefix: String?, limit: Int) -> [String: Any] {
+        guard let partId = debugSpriteAreaId(named: area),
+              let scene = spriteScenes[partId],
+              let registry = scene.registry else {
+            return ["error": "No live sprite area\(area.map { " named \"\($0)\"" } ?? ""). Is the stack in browse mode?"]
+        }
+        let height = Double(scene.size.height)
+        let converter = CoordinateConverter(sceneHeight: height)
+        var nodes: [[String: Any]] = []
+        var total = 0
+        let ids = registry.allIDs()
+        for id in ids {
+            guard let node = registry.node(for: id) else { continue }
+            let name = node.name ?? ""
+            if let prefix, !prefix.isEmpty, !name.lowercased().hasPrefix(prefix.lowercased()) { continue }
+            total += 1
+            guard nodes.count < limit else { continue }
+            let p = converter.toHype(PointSpec(x: Double(node.position.x), y: Double(node.position.y)))
+            var entry: [String: Any] = [
+                "name": name,
+                "x": (p.x * 10).rounded() / 10,
+                "y": (p.y * 10).rounded() / 10,
+                "hidden": node.isHidden,
+                "alpha": Double(node.alpha),
+            ]
+            if let body = node.physicsBody {
+                entry["vx"] = (Double(body.velocity.dx) * 10).rounded() / 10
+                entry["vy"] = (Double(body.velocity.dy) * 10).rounded() / 10
+            }
+            if let label = node as? SKLabelNode { entry["text"] = label.text ?? "" }
+            if node.hasActions() { entry["hasActions"] = true }
+            nodes.append(entry)
+        }
+        nodes.sort { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
+        let metrics = spriteRuntimeMetrics[partId] ?? SpriteRuntimeMetrics()
+        let stats = spriteBridges[partId]?.lastLiveUpdateStats ?? SceneBridge.LiveUpdateStats()
+        return [
+            "area": document.parts.first(where: { $0.id == partId })?.name ?? "",
+            "paused": scene.isPaused,
+            "registeredNodes": ids.count,
+            "matchingNodes": total,
+            "nodes": nodes,
+            "keysDown": SpriteKeyboardState.shared.keysDown,
+            "documentEdited": window?.isDocumentEdited ?? false,
+            "playSessionActive": spritePlaySessions[partId] != nil,
+            "dispatchQueueDepth": spriteDispatchQueues[partId]?.count ?? 0,
+            "dispatchBusy": spriteDispatchBusy.contains(partId),
+            "metrics": [
+                "renderedFrames": metrics.renderedFrames,
+                "frameUpdateDispatches": metrics.frameUpdateDispatches,
+                "skippedFrameUpdates": metrics.skippedFrameUpdates,
+                "lastFrameUpdateMs": (metrics.lastFrameUpdateMilliseconds * 100).rounded() / 100,
+                "averageFrameUpdateMs": (metrics.averageFrameUpdateMilliseconds * 100).rounded() / 100,
+                "maxFrameUpdateMs": (metrics.maxFrameUpdateMilliseconds * 100).rounded() / 100,
+            ],
+            "lastLiveUpdate": [
+                "updated": stats.updatedNodeCount,
+                "skipped": stats.skippedNodeCount,
+                "added": stats.addedNodeCount,
+                "removed": stats.removedNodeCount,
+                "replaced": stats.replacedNodeCount,
+                "startedActions": stats.startedActionCount,
+                "rebuiltBodies": stats.rebuiltBodyCount,
+            ],
+        ]
+    }
+
+    /// Render a live sprite area to PNG bytes (what the SKView shows).
+    func debugCaptureSpriteArea(area: String?) -> (name: String, png: Data)? {
+        guard let partId = debugSpriteAreaId(named: area),
+              let view = spriteViews[partId],
+              let scene = spriteScenes[partId],
+              let texture = view.texture(from: scene) else {
+            return nil
+        }
+        let cgImage = texture.cgImage()
+        let rep = NSBitmapImageRep(cgImage: cgImage)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return nil }
+        return (document.parts.first(where: { $0.id == partId })?.name ?? "sprite-area", png)
     }
 }

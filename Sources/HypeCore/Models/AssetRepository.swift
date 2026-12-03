@@ -218,7 +218,7 @@ public struct SliceRect: Codable, Sendable, Equatable {
 }
 
 /// A named slice within a sprite sheet.
-public struct AssetSlice: Identifiable, Codable, Sendable {
+public struct AssetSlice: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var name: String
     public var rect: SliceRect
@@ -231,7 +231,7 @@ public struct AssetSlice: Identifiable, Codable, Sendable {
 }
 
 /// An animation clip composed of ordered sprite sheet slices.
-public struct AnimationClip: Identifiable, Codable, Sendable {
+public struct AnimationClip: Identifiable, Codable, Sendable, Equatable {
     public var id: UUID
     public var name: String
     public var frameSliceIds: [UUID]
@@ -905,3 +905,5 @@ public struct AssetRepository: Codable, Sendable {
         }
     }
 }
+extension AssetRepository: Equatable {}
+extension Asset: Equatable {}
