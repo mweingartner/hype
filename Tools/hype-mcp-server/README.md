@@ -22,3 +22,11 @@ Useful MCP tools exposed even when detached:
 
 When attached, `tools/list` also includes the active Hype process's authoring
 tools from `HypeToolDefinitions`.
+
+## MCP compatibility
+
+The stdio process supports the initialize handshake and stateless 2026-07-28
+requests. The Unix socket behind it still carries Hype's debug protocol. A
+notification must never run an editor command. After changing the adapter,
+rebuild the executable and run `node --test protocol.test.mjs` from this
+directory. The test exercises both lifecycles without an attached document.
