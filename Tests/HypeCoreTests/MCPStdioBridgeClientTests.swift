@@ -12,7 +12,7 @@ struct MCPStdioBridgeClientTests {
         for line in sys.stdin:
           r=json.loads(line)
           if 'id' not in r: continue
-          result={'protocolVersion':'2025-11-25','capabilities':{}}
+          result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}}}
           if r['method']=='tools/call': result={'structuredContent':r['params']['arguments']}
           print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
         """)
@@ -29,7 +29,7 @@ struct MCPStdioBridgeClientTests {
         for line in sys.stdin:
           r=json.loads(line)
           if 'id' not in r: continue
-          result={'protocolVersion':'2025-11-25','capabilities':{}}
+          result={'protocolVersion':'2025-11-25','capabilities':{'tools':{}}}
           if r['method']=='tools/call': result={'content':[{'type':'text','text':'Voice is not available'}],'isError':True}
           print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':result}),flush=True)
         """)

@@ -69,7 +69,10 @@ final class MCPBridgeProcess: @unchecked Sendable {
                             if let error = object["error"]?.objectValue {
                                 throw ScriptSpeechError.failed(error["message"]?.stringValue ?? "Chatter initialization failed.")
                             }
-                            guard object["id"] == .string("init"), object["result"]?.objectValue?["protocolVersion"]?.stringValue != nil else {
+                            guard object["id"] == .string("init"), let result = object["result"]?.objectValue,
+                                  let version = result["protocolVersion"]?.stringValue,
+                                  ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"].contains(version),
+                                  result["capabilities"]?.objectValue?["tools"]?.objectValue != nil else {
                                 throw ScriptSpeechError.failed("Chatter did not initialize MCP.")
                             }
                             initialized = true
