@@ -9,6 +9,7 @@ public actor HypeMCPHTTPClient {
     private let timeout: TimeInterval
     private var sessionID: String?
     private var protocolVersion: String?
+    private var starting: Task<Void, Error>?
     private static let maxResponseBytes = 4 * 1024 * 1024
 
     public init(endpoint: URL, timeout: TimeInterval = 30, transport: Transport? = nil) {
@@ -19,7 +20,8 @@ public actor HypeMCPHTTPClient {
 
     public func request(method: String, params: HypeMCPJSONValue = .object([:])) async throws -> HypeMCPJSONValue {
         try Task.checkCancellation()
-        if protocolVersion == nil { try await initialize() }
+        try await connectIfNeeded()
+        try Task.checkCancellation()
         do {
             return try await send(method: method, params: params)
         } catch BraveSearchError.http(404) where sessionID != nil {
@@ -27,20 +29,35 @@ public actor HypeMCPHTTPClient {
             // one, but never retry ambiguous network failures/billable calls.
             sessionID = nil
             protocolVersion = nil
-            try await initialize()
+            try await connectIfNeeded()
             return try await send(method: method, params: params)
+        }
+    }
+
+    // An actor can be re-entered at either network await. Share the entire
+    // handshake, including the acknowledgement, before sending tool calls.
+    private func connectIfNeeded() async throws {
+        if let starting { return try await starting.value }
+        guard protocolVersion == nil else { return }
+        let task = Task { try await self.initialize() }
+        starting = task
+        defer { starting = nil }
+        do { try await task.value } catch {
+            sessionID = nil
+            protocolVersion = nil
+            throw error
         }
     }
 
     private func initialize() async throws {
         let result = try await send(method: "initialize", params: .object([
-            "protocolVersion": .string("2025-06-18"),
+            "protocolVersion": .string("2025-11-25"),
             "capabilities": .object([:]),
             "clientInfo": .object(["name": .string("Hype"), "version": .string("1.0")])
         ]))
         guard let version = result.objectValue?["protocolVersion"]?.stringValue,
-              ["2025-06-18", "2025-03-26"].contains(version),
-              result.objectValue?["capabilities"]?.objectValue?["tools"] != nil else {
+              ["2025-11-25", "2025-06-18", "2025-03-26"].contains(version),
+              result.objectValue?["capabilities"]?.objectValue?["tools"]?.objectValue != nil else {
             throw BraveSearchError.protocolError("The endpoint did not initialize a supported MCP tools server.")
         }
         protocolVersion = version
@@ -117,6 +134,9 @@ public actor HypeMCPHTTPClient {
                 throw BraveSearchError.protocolError("Invalid JSON-RPC response.")
             }
             guard object["id"] == id else { continue }
+            guard (object["error"] == nil) != (object["result"] == nil) else {
+                throw BraveSearchError.protocolError("Invalid result envelope.")
+            }
             if let error = object["error"]?.objectValue {
                 throw BraveSearchError.protocolError(error["message"]?.stringValue ?? "Request rejected.")
             }

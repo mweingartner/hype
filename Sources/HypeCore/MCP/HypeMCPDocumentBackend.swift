@@ -390,7 +390,8 @@ public final class HypeMCPDocumentBackend: HypeMCPBackend {
             "editingBackground": .bool(editingBackground),
             "allowMutations": .bool(allowMutations),
             "mcp": .object([
-                "protocolVersion": .string("2025-06-18"),
+                "protocolVersion": .string(HypeMCPProcessor.handshakeVersions[0]),
+                "supportedVersions": .array(([HypeMCPProcessor.statelessVersion] + HypeMCPProcessor.handshakeVersions).map(HypeMCPJSONValue.string)),
                 "transport": .string("stdio-debug-socket"),
                 "aiContextPolicy": .string(aiContextPolicy.stateDescription)
             ])

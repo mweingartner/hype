@@ -162,6 +162,9 @@ public protocol HypeMCPBackend {
 
 @MainActor
 public struct HypeMCPProcessor {
+    public static let handshakeVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+    public static let statelessVersion = "2026-07-28"
+
     public let backend: any HypeMCPBackend
     public let serverName: String
     public let serverVersion: String
@@ -206,8 +209,14 @@ public struct HypeMCPProcessor {
     }
 
     private func handle(_ request: HypeMCPRequest) async -> HypeMCPResponse? {
-        if request.method.hasPrefix("notifications/") {
-            return nil
+        guard request.jsonrpc == "2.0" else {
+            return HypeMCPResponse(id: .null, error: HypeMCPError(code: -32600, message: "Invalid request"))
+        }
+        guard let id = request.id else { return nil }
+        switch id {
+        case .string: break
+        case .number(let value) where value.rounded() == value: break
+        default: return HypeMCPResponse(id: .null, error: HypeMCPError(code: -32600, message: "Invalid ID"))
         }
 
         do {
@@ -225,10 +234,44 @@ public struct HypeMCPProcessor {
     }
 
     private func result(for request: HypeMCPRequest) async throws -> HypeMCPJSONValue {
+        let params = request.params?.objectValue ?? [:]
+        if request.params != nil && request.params?.objectValue == nil {
+            throw HypeMCPProcessorError.invalidParams("Expected object params")
+        }
+        if let raw = params["_meta"] {
+            guard let meta = raw.objectValue else { throw HypeMCPProcessorError.invalidParams("Invalid metadata") }
+            if let value = meta["io.modelcontextprotocol/protocolVersion"] {
+                guard let version = value.stringValue, !version.isEmpty else {
+                    throw HypeMCPProcessorError.invalidParams("Invalid protocol version")
+                }
+                if version == Self.statelessVersion {
+                    guard meta["io.modelcontextprotocol/clientCapabilities"]?.objectValue != nil else {
+                        throw HypeMCPProcessorError.invalidParams("Missing client capabilities")
+                    }
+                    if let info = meta["io.modelcontextprotocol/clientInfo"],
+                       info.objectValue?["name"]?.stringValue == nil || info.objectValue?["version"]?.stringValue == nil {
+                        throw HypeMCPProcessorError.invalidParams("Invalid client information")
+                    }
+                    switch request.method {
+                    case "server/discover":
+                        return [
+                            "supportedVersions": [Self.statelessVersion] + Self.handshakeVersions,
+                            "capabilities": ["tools": [:], "resources": [:], "prompts": [:]] as [String: [String: Bool]],
+                            "_meta": ["io.modelcontextprotocol/serverInfo": ["name": serverName, "version": serverVersion]]
+                        ].mcp
+                    case "initialize", "ping": throw HypeMCPProcessorError.methodNotFound(request.method)
+                    default: break
+                    }
+                } else if !Self.handshakeVersions.contains(version) {
+                    throw HypeMCPProcessorError.unsupported(version)
+                }
+            }
+        }
         switch request.method {
         case "initialize":
+            let selected = params["protocolVersion"]?.stringValue.flatMap { Self.handshakeVersions.contains($0) ? $0 : nil }
             return [
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": selected ?? Self.handshakeVersions[0],
                 "capabilities": [
                     "tools": ["listChanged": false],
                     "resources": ["subscribe": false, "listChanged": false],
@@ -250,17 +293,26 @@ public struct HypeMCPProcessor {
             guard let name = params["name"]?.stringValue else {
                 throw HypeMCPProcessorError.invalidParams("tools/call requires params.name")
             }
+            guard await backend.listTools().contains(where: { $0.name == name }),
+                  params["arguments"] == nil || params["arguments"]?.objectValue != nil else {
+                throw HypeMCPProcessorError.invalidParams("Unknown tool or invalid arguments")
+            }
             let args = params["arguments"]?.objectValue ?? [:]
             let result = await backend.callTool(name: name, arguments: args)
-            return .object([
+            let failed = result.objectValue?["error"] != nil || result.objectValue?["isError"] == .bool(true)
+            var response: [String: HypeMCPJSONValue] = [
                 "content": .array([
                     .object([
                         "type": .string("text"),
                         "text": .string(result.jsonString())
                     ])
                 ]),
-                "isError": .bool(false)
-            ])
+                "isError": .bool(failed)
+            ]
+            if !failed, result.objectValue != nil { response["structuredContent"] = result }
+            return .object(response)
+        case "resources/templates/list":
+            return .object(["resourceTemplates": .array([])])
         case "resources/list":
             return .object([
                 "resources": .array(await backend.listResources().map { $0.mcpJSON })
@@ -298,11 +350,15 @@ public struct HypeMCPProcessor {
 }
 
 private enum HypeMCPProcessorError: Error {
+    case unsupported(String)
     case invalidParams(String)
     case methodNotFound(String)
 
-    var mcpError: HypeMCPError {
+    @MainActor var mcpError: HypeMCPError {
         switch self {
+        case .unsupported(let version):
+            return HypeMCPError(code: -32022, message: "Unsupported protocol version",
+                                data: ["requested": version, "supported": [HypeMCPProcessor.statelessVersion] + HypeMCPProcessor.handshakeVersions].mcp)
         case .invalidParams(let message):
             return HypeMCPError(code: -32602, message: message)
         case .methodNotFound(let method):

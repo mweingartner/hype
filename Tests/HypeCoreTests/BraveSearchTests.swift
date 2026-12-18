@@ -34,6 +34,19 @@ struct BraveSearchTests {
         }
     }
 
+    @Test func concurrentRequestsShareOneHandshake() async throws {
+        let fixture = BraveMCPFixture()
+        let client = HypeMCPHTTPClient(endpoint: try BraveSearchConfiguration.validatedEndpoint(BraveSearchConfiguration.defaultEndpoint)) {
+            try await Task.sleep(for: .milliseconds(5))
+            return try await fixture.respond($0)
+        }
+        async let first = client.request(method: "tools/list")
+        async let second = client.request(method: "tools/list")
+        _ = try await (first, second)
+        let methods = await fixture.requests.compactMap { $0.objectValue?["method"]?.stringValue }
+        #expect(methods == ["initialize", "notifications/initialized", "tools/list", "tools/list"])
+    }
+
     @Test("Discovery negotiates MCP, caches tools, and preserves the complete schema")
     func discovery() async throws {
         let fixture = BraveMCPFixture()

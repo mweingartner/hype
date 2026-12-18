@@ -23,9 +23,10 @@ public struct MCPStdioBridgeClient: Sendable {
         guard let text = String(data: reply, encoding: .utf8) else { throw ScriptSpeechError.failed("Chatter returned invalid UTF-8.") }
         for line in text.split(separator: "\n") {
             guard let value = try? JSONDecoder().decode(HypeMCPJSONValue.self, from: Data(line.utf8)),
-                  let object = value.objectValue else { throw ScriptSpeechError.failed("Chatter returned invalid MCP JSON.") }
+                  let object = value.objectValue, object["jsonrpc"] == .string("2.0") else { throw ScriptSpeechError.failed("Chatter returned invalid MCP JSON.") }
+            guard object["id"] == .string(id) else { continue }
             if let error = object["error"]?.objectValue { throw ScriptSpeechError.failed(error["message"]?.stringValue ?? "Chatter connection failed.") }
-            guard object["id"] == .string(id), let result = object["result"] else { continue }
+            guard let result = object["result"] else { continue }
             if result.objectValue?["isError"] == .bool(true) {
                 let message = result.objectValue?["content"]?.arrayValue?.compactMap { $0.objectValue?["text"]?.stringValue }.joined(separator: "\n")
                 throw ScriptSpeechError.failed(message ?? "Chatter rejected the request.")
