@@ -30,7 +30,7 @@ Preview shows the current card without running handlers, playing media or loadin
 | Stretch | Scale width and height independently. | Circles becoming ovals and artwork changing proportions |
 | Adaptive | Use available space to separate controls. Narrow them or wrap a crowded row when needed. | Long labels, tight spacing and conflicting pins |
 
-Adaptive starts with the relative position of each part. It leaves a clear layout alone. When a control would cover a previously separate part, Adaptive uses free space along the row or column first. It can reduce gaps and share a size reduction among flexible controls down to the platform’s minimum tap size. A regular row of equal buttons can wrap to another line. Rotate back to restore the original layout.
+Adaptive starts with the relative position of each control and drawing. When a control would cover a previously separate part, Adaptive uses free space along the row or column first. It can reduce gaps and share a size reduction among flexible controls down to the platform’s minimum tap size. A regular row of equal buttons can wrap to another line. Rotate back to restore the original layout.
 
 A button pinned 20 points from the right and 16 from the bottom keeps those margins under all four policies. Opposing pins can override a control’s size. If the pins or minimum sizes leave too little space, click the warning triangle to see which parts still overlap. Adjust a pin or move the parts in Edit. Adaptive skips hidden parts and treats objects that already overlap in the design as intentional layers.
 
@@ -50,6 +50,22 @@ Older stacks keep their dimensions and stored policy. The [version 3 migration](
 ![New Stack with an iPhone selected](images/device-layout/new-stack.png)
 
 ![Stack Settings retaining the original design size](images/device-layout/settings.png)
+
+## Check a drawing and a long field
+
+On a copy of the stack, choose **Adaptive** in Stack Settings and keep the original canvas size. Compare portrait and landscape in Preview. A drawing made of nearby shapes should keep its proportions when you rotate. Controls beside it still have their own tap areas.
+
+| Previous Adaptive preview | Updated Adaptive preview |
+| --- | --- |
+| ![Landscape phone preview with the shutter hidden behind the camera body and its stripe misplaced](images/device-layout/camera-before.png) | ![The same eleven shapes keep the shutter above the camera body and the stripe through its lens](images/device-layout/camera-after.png) |
+
+In this example the shutter disappeared behind the camera body on a short screen. Adaptive now scales all eleven shapes together. **Take photo** stays 160 × 48 points.
+
+Hype looks for visible shapes in the same layer and group, including shapes with no group. On iPhone and iPad the rectangles can touch, overlap or be up to 12 points apart along each axis. Hype fits each connected drawing to the smaller safe area and keeps its original size when there is room. It leaves full-width or full-height shapes, pinned or linked parts and drawings whose bounds intersect controls to individual layout. To keep neighboring decorations independent, assign them to separate groups. Inference is bounded on very dense cards. It never creates saved groups.
+
+A wide, read-only paragraph can use extra height on a tall phone. If wrapped text still overflows, Preview shows the start. Run the stack and swipe inside the field to read the rest. An editable multiline field shows its resting text in Preview. Secure values stay masked. A piano keyboard shows its keys silently, while a map keeps a placeholder until you run the stack.
+
+Check for unsupported parts before exporting. A sprite area can appear in Preview, but its presence blocks standalone export. For a layout check, use a copy and replace the sprite area with a read-only field of the same size. Keep the original for animation and interaction in Hype.
 
 ## Compare the same card in landscape
 

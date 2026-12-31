@@ -2461,6 +2461,22 @@ constraints apply in points after projection. Adaptive then runs
 `AdaptiveSpacing` on the visible solved frames before adding the safe origin.
 All other policies skip this pass.
 
+For Adaptive only, `AdaptiveArtwork` first finds connected sets of visible
+shapes within the platform spacing on the same layer and in the same group.
+It excludes pinned, linked and full-span shapes. A set whose bounds intersect
+a control stays independent. The search has a comparison budget to limit the
+cost of dense imports. The resolver projects each eligible set as one box,
+uses a uniform scale capped at one, then restores member IDs and offsets
+after spacing. The source document and drawing order stay intact.
+
+Wide, locked wrapping fields taller than 64 points can gain height on a
+narrower, taller target before constraint solving. Adaptive uses the smaller
+of the width compression ratio and the available height ratio. The shared
+field view checks the final text fit. On Mac and iOS, an overflowing wrapped
+read-only field shows its first page in preview and scrolls at runtime.
+Multiline editors use static text in preview. Secure text is masked and
+piano keys draw with the playback gesture disabled.
+
 A collision requires a visible control and a second visible part that were
 separate in the source. Intentionally layered pairs are exempt. The pass
 derives row and column order from authored coordinates. Within each affected

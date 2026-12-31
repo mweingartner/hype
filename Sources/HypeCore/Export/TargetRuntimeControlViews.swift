@@ -483,6 +483,7 @@ private struct TargetRuntimePianoKeyboardView<SystemProviderType: SystemProvider
     let part: Part
     let document: HypeDocument
     let systemProvider: SystemProviderType
+    let preview: Bool
     @State private var activeNote: String?
 
     var body: some View {
@@ -521,7 +522,8 @@ private struct TargetRuntimePianoKeyboardView<SystemProviderType: SystemProvider
                     .onEnded { _ in
                         activeNote = nil
                         Task { await systemProvider.stopSustainedMusicNotes(forPart: part.id) }
-                    }
+                    },
+                including: preview ? .none : .all
             )
             #endif
         }
@@ -901,7 +903,7 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
     private var needsRuntime: Bool {
         switch part.partType {
         case .webpage, .video, .pdf, .map, .scene3D, .musicPlayer, .musicMixer,
-             .pianoKeyboard, .stepSequencer, .appleMusicBrowser: true
+             .stepSequencer, .appleMusicBrowser: true
         default: false
         }
     }
@@ -912,7 +914,9 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
         case .button, .toggle, .link, .menu:
             TargetRuntimeButtonView(part: part, textScale: textScale, onPartChanged: onPartChanged, onMouseUp: onMouseUp)
         case .field, .searchField:
-            TargetRuntimeFieldView(part: part, textScale: textScale, onPartChanged: onPartChanged)
+            TargetRuntimeFieldView(part: part, textScale: textScale, preview: preview,
+                                   adaptive: document.stack.deploymentTargets.layoutPolicy == .adaptive,
+                                   onPartChanged: onPartChanged)
         case .shape:
             TargetRuntimeShapeView(part: part)
         case .webpage:
@@ -942,7 +946,8 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
         case .musicPlayer:
             TargetRuntimeMusicPlayerView(part: part, document: document, systemProvider: systemProvider)
         case .pianoKeyboard:
-            TargetRuntimePianoKeyboardView(part: part, document: document, systemProvider: systemProvider)
+            // Key geometry is local. Only the runtime installs an active gesture.
+            TargetRuntimePianoKeyboardView(part: part, document: document, systemProvider: systemProvider, preview: preview)
         case .stepSequencer:
             TargetRuntimeStepSequencerView(part: part, document: document, systemProvider: systemProvider)
         case .musicMixer:
@@ -1211,19 +1216,25 @@ private struct TargetRuntimeButtonView: View {
 private struct TargetRuntimeFieldView: View {
     let part: Part
     let textScale: Double
+    let preview: Bool
+    let adaptive: Bool
     let onPartChanged: TargetRuntimePartMutationHandler
 
     var body: some View {
         Group {
             #if os(tvOS)
-            Text(part.textContent.isEmpty ? part.name : part.textContent)
+            Text(verbatim: part.fieldStyle == .secure ? maskedText : (part.textContent.isEmpty ? part.name : part.textContent))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                 .padding(part.wideMargins ? 10 : 5)
                 .overlay(fieldBorder)
             #else
-            if part.lockText {
-                Text(part.textContent)
+            if part.fieldStyle == .secure && (preview || part.lockText) {
+                Text(verbatim: maskedText)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+                    .padding(part.wideMargins ? 10 : 5)
+            } else if part.lockText {
+                lockedText
                     .padding(part.wideMargins ? 10 : 5)
             } else if part.fieldStyle == .secure {
                 SecureField(part.name.isEmpty ? "Text" : part.name, text: fieldBinding(message: nil))
@@ -1236,10 +1247,21 @@ private struct TargetRuntimeFieldView: View {
                     .onSubmit { dispatch("searchSubmitted") }
                     .padding(4)
             } else if part.fieldStyle == .scrolling || (!part.dontWrap && part.height > 64) {
-                TextEditor(text: fieldBinding(message: nil))
-                    .scrollContentBackground(.hidden)
-                    .padding(part.wideMargins ? 8 : 2)
-                    .overlay(fieldBorder)
+                // Native editors cannot draw in a static preview capture.
+                // Mirror the editor's resting content without a live binding.
+                Group {
+                    if preview {
+                        Text(verbatim: part.textContent)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(5)
+                    } else {
+                        TextEditor(text: fieldBinding(message: nil))
+                            .scrollContentBackground(.hidden)
+                    }
+                }
+                .padding(part.wideMargins ? 8 : 2)
+                .overlay(fieldBorder)
             } else {
                 TextField(part.name.isEmpty ? "Text" : part.name, text: fieldBinding(message: nil))
                     .textFieldStyle(.roundedBorder)
@@ -1252,6 +1274,36 @@ private struct TargetRuntimeFieldView: View {
         .foregroundStyle(part.fontColor.isEmpty ? Color.primary : Color(hex: part.fontColor))
         .background(fieldBackground)
     }
+
+    // Match the authoring renderer even when a secure field is read-only.
+    private var maskedText: String {
+        String(repeating: "●", count: part.textContent.prefix(50).count)
+    }
+
+    #if !os(tvOS)
+    @ViewBuilder private var lockedText: some View {
+        let text = Text(verbatim: part.textContent)
+        if adaptive && !part.dontWrap {
+            let paragraph = text.fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: alignment)
+            // Only introduce a scroll target when even the final, repaired
+            // frame cannot show every line. Preview shows the same first page.
+            ViewThatFits(in: .vertical) {
+                paragraph
+                if preview {
+                    GeometryReader { _ in paragraph }
+                } else {
+                    ScrollView { paragraph }
+                        .scrollIndicatorsFlash(onAppear: true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .clipped()
+        } else {
+            text.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        }
+    }
+    #endif
 
     private var alignment: Alignment {
         switch part.textAlign {

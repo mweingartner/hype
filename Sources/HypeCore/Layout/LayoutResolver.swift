@@ -107,23 +107,38 @@ public struct LayoutResolver: Sendable {
             safeHeight: safeHeight
         )
         let metrics = HIGLayoutCatalog.metrics(for: profile)
-        let projectedParts = parts.map { part in
+        let canvas = CGSize(width: sourceWidth, height: sourceHeight)
+        let safe = CGSize(width: safeWidth, height: safeHeight)
+        var artwork = AdaptiveArtwork()
+        if policy == .adaptive {
+            artwork.collect(parts, constraints: constraints, canvas: canvas, spacing: metrics.defaultSpacing)
+        }
+        let footprints = artwork.footprints(parts)
+        let projectedParts = footprints.map { part in
             guard policy == .adaptive else { return projectedPart(part, metrics: projection) }
             // Map the available travel of a part, not its center. Endpoints and
             // centers remain aligned even when minimum tap sizes change.
             var result = part
             let interactive = HIGLayoutCatalog.isInteractive(part.partType)
+            let drawingScale = artwork.scale(for: part.id, canvas: canvas, safe: safe)
             func axis(_ origin: Double, _ length: Double, _ source: Double,
-                      _ target: Double, _ minimum: Double) -> (Double, Double) {
-                if length >= source { return (0, target) }
-                let size = min(target, max(length, minimum))
-                let fraction = min(1, max(0, origin / (source - length)))
+                      _ target: Double, _ minimum: Double, preferred: Double) -> (Double, Double) {
+                if length >= source && drawingScale == nil { return (0, target) }
+                let size = min(target, max(preferred, minimum))
+                let fraction = length >= source ? 0.5 : min(1, max(0, origin / (source - length)))
                 return (fraction * (target - size), size)
             }
             (result.left, result.width) = axis(part.left, part.width, sourceWidth, safeWidth,
-                                               interactive ? metrics.minimumHitWidth : 0)
+                                               interactive ? metrics.minimumHitWidth : 0, preferred: part.width * (drawingScale ?? 1))
+            // A narrower paragraph needs more lines. Reserve a share of the
+            // extra height before resolving pins and neighboring controls.
+            var height = part.height * (drawingScale ?? 1)
+            if part.partType == .field, part.lockText, !part.dontWrap, part.height > 64,
+               part.width > result.width, safeHeight > sourceHeight {
+                height *= min(part.width / result.width, safeHeight / sourceHeight)
+            }
             (result.top, result.height) = axis(part.top, part.height, sourceHeight, safeHeight,
-                                               interactive ? metrics.minimumHitHeight : 0)
+                                               interactive ? metrics.minimumHitHeight : 0, preferred: height)
             return result
         }
 
@@ -150,8 +165,9 @@ public struct LayoutResolver: Sendable {
         }
 
         if policy == .adaptive {
-            AdaptiveSpacing.repair(parts: parts, constraints: constraints, metrics: metrics,
-                                   size: CGSize(width: safeWidth, height: safeHeight), frames: &geometries)
+            AdaptiveSpacing.repair(parts: footprints, constraints: constraints, metrics: metrics,
+                                   size: safe, frames: &geometries)
+            artwork.expand(in: &geometries)
         }
         for id in geometries.keys {
             geometries[id]?.left += safeLeft

@@ -47,6 +47,92 @@ struct DeviceCanvasTests {
         }
     }
 
+    @Test func adaptivePreviewShowsMultilineContentWithoutANativeEditor() throws {
+        _ = NSApplication.shared
+        var doc = HypeDocument.newDocument()
+        doc.stack.deploymentTargets.layoutPolicy = .adaptive
+        let card = doc.cards[0].id
+        var field = Part(partType: .field, cardId: card, left: 40, top: 20, width: 240, height: 120)
+        field.fillColor = "#FFFFFF"
+        field.fontColor = "#000000"
+        field.textContent = String(repeating: "A line of text that wraps. ", count: 40)
+        let profile = try #require(HypeDeviceProfileCatalog.profile(id: "iphone-17-portrait"))
+        for locked in [true, false] {
+            field.lockText = locked
+            doc.parts = [field]
+            let layout = LayoutResolver().resolve(document: doc, profile: profile, cardId: card)
+            let g = try #require(layout.geometries[field.id])
+            let view = TargetPreviewCanvasView(document: doc, cardId: card, profile: profile)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 1
+            let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            // Check ink on the first line and plain paper just below the field.
+            func ink(at offset: Int) throws -> Int {
+                var count = 0
+                for y in (offset + 4)..<(offset + 26) {
+                    for x in 10..<160 {
+                        let color = try #require(bitmap.colorAt(x: Int(g.left) + x, y: Int(g.top) + y)?.usingColorSpace(.sRGB))
+                        if color.redComponent < 0.6 && color.greenComponent < 0.6 && color.blueComponent < 0.6 {
+                            count += 1
+                        }
+                    }
+                }
+                return count
+            }
+            #expect(try ink(at: 0) > 30)
+            #expect(try ink(at: Int(g.height)) == 0)
+        }
+    }
+
+    @Test func inertKeyboardPreviewUsesResolvedKeyPositions() throws {
+        _ = NSApplication.shared
+        var doc = HypeDocument.newDocument()
+        doc.stack.deploymentTargets.layoutPolicy = .adaptive
+        let card = doc.cards[0].id
+        var keyboard = Part(partType: .pianoKeyboard, cardId: card, left: 96, top: 784, width: 664, height: 152)
+        doc.addPart(keyboard)
+        let profile = try #require(HypeDeviceProfileCatalog.profile(id: "iphone-17-portrait"))
+        let layout = LayoutResolver().resolve(document: doc, profile: profile, cardId: card)
+        let frame = try #require(layout.geometries[keyboard.id])
+        keyboard.left = 0
+        keyboard.top = 0
+        keyboard.width = frame.width
+        keyboard.height = frame.height
+        let keys = MusicControlInteraction.keyboardLayout(for: keyboard)
+        let renderer = ImageRenderer(content: TargetPreviewCanvasView(document: doc, cardId: card, profile: profile))
+        renderer.scale = 1
+        let bitmap = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+        #expect(keys.blackKeys.count > 4)
+        for key in keys.blackKeys {
+            let pixel = bitmap.colorAt(x: Int(frame.left + key.frame.midX), y: Int(frame.top + key.frame.midY))
+            let color = try #require(pixel?.usingColorSpace(.sRGB))
+            #expect(color.redComponent < 0.05 && color.greenComponent < 0.05 && color.blueComponent < 0.05)
+        }
+    }
+
+    @Test func staticSecureFieldsMaskLockedAndEditableValues() throws {
+        _ = NSApplication.shared
+        var doc = HypeDocument.newDocument()
+        doc.stack.deploymentTargets.layoutPolicy = .adaptive
+        let card = doc.cards[0].id
+        let profile = try #require(HypeDeviceProfileCatalog.profile(id: "iphone-17-portrait"))
+        var field = Part(partType: .field, cardId: card, left: 30, top: 20, width: 120, height: 50)
+        field.fieldStyle = .secure
+        func render(_ value: String, locked: Bool) throws -> Data {
+            field.lockText = locked
+            field.textContent = value
+            doc.parts = [field]
+            let view = TargetPreviewCanvasView(document: doc, cardId: card, profile: profile)
+            let image = try #require(ImageRenderer(content: view).cgImage)
+            return try #require(image.dataProvider?.data) as Data
+        }
+        for locked in [true, false] {
+            let sample = try render("llll", locked: locked)
+            #expect(try render("WWWW", locked: locked) == sample)
+            #expect(try render("", locked: locked) != sample)
+        }
+    }
+
     @Test func zoomPreservesAuthoredPointerCoordinates() async throws {
         _ = NSApplication.shared
         let size = CGSize(width: 402, height: 874)
