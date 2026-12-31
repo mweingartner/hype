@@ -1,3 +1,10 @@
+---
+type: architecture
+title: SQLite Stack Storage
+description: Package layout, query projections, migrations, indexing and validation for Hype documents.
+updated: 2026-12-30
+---
+
 # SQLite Stack Storage
 
 Hype stores `.hype` documents as self-contained packages backed by SQLite.
@@ -169,6 +176,16 @@ When making a breaking document change:
 Document version 2 renamed the stack-local repository model from
 `spriteRepository` to `assetRepository`; the v1->v2 hook rewrites persisted JSON
 keys before any model decoding occurs.
+
+Document version 3 introduces `adaptive` and optional
+`stack.deploymentTargets.designProfileId`. The v2→v3 hook updates a missing
+layout policy in an existing targets object to `fixed` before decoding. It
+preserves explicit policies, platform defaults, parts, constraints and canvas
+dimensions. Loading works on a temporary database. Saving writes version 3 to
+both `manifest.json` and `document_values`. The query-only `deployment_targets`
+rows reflect the selected model and orientation for the primary device and
+use the platform defaults for additional devices. Mac rows use the stack size.
+No SQLite table or schema version change is required.
 
 ## Search
 

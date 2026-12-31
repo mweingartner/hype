@@ -51,6 +51,14 @@ public enum TargetRuntimeAdapterCatalog {
         .unknown,
     ]
 
+    public static func standaloneSupport(for type: PartType, on platform: HypeTargetPlatform) -> PartTargetSupport {
+        if platform == .macOS, unsupportedStandalonePartTypes.contains(type) {
+            return PartTargetSupport(partType: type, platform: platform, availability: .unsupported,
+                reason: "No standalone Mac adapter for \(type.rawValue). Remove this part or open the stack in Hype.")
+        }
+        return PartAvailabilityCatalog.support(for: type, on: platform)
+    }
+
     public static func availability(for partType: PartType, on platform: HypeTargetPlatform) -> PartTargetAvailability {
         switch platform {
         case .macOS:

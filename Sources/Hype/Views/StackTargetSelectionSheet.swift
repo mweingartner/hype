@@ -1,314 +1,276 @@
 import HypeCore
 import SwiftUI
 
+extension HypeTargetPlatform {
+    var deviceLabel: String {
+        switch self {
+        case .macOS: "Mac"
+        case .iPhone: "iPhone"
+        case .iPad: "iPad"
+        case .tvOS: "Apple TV"
+        }
+    }
+
+    var deviceSymbol: String {
+        switch self {
+        case .macOS: "desktopcomputer"
+        case .iPhone: "iphone"
+        case .iPad: "ipad"
+        case .tvOS: "appletv"
+        }
+    }
+}
+
+extension TargetLayoutPolicy {
+    var title: String {
+        switch self {
+        case .fixed: "Fixed"
+        case .scaleToFit: "Fit"
+        case .stretchToFill: "Stretch"
+        case .adaptive: "Adaptive"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .fixed: "Keep positions and sizes. Parts outside the safe area are clipped."
+        case .scaleToFit: "Scale everything evenly. Extra space stays blank and buttons can get smaller."
+        case .stretchToFill: "Fill the safe area. Shapes can become wider or taller."
+        case .adaptive: "Keep control sizes where possible and move them with the edges. Check for overlaps on smaller screens."
+        }
+    }
+}
+
 struct StackTargetSelectionSheet: View {
     @Binding var document: HypeDocumentWrapper
     @Environment(\.dismiss) private var dismiss
+    @State private var draft: StackDesignDraft
+    let cancelNew: () -> Void
 
-    @State private var selectedPlatforms: Set<HypeTargetPlatform>
-    @State private var primaryPlatform: HypeTargetPlatform
-    @State private var layoutPolicy: TargetLayoutPolicy
-    @State private var pendingResize: PendingResize?
-
-    init(document: Binding<HypeDocumentWrapper>) {
-        self._document = document
-        let targets = document.wrappedValue.document.stack.deploymentTargets
-        let selected = Set(targets.selectedPlatforms.isEmpty ? [.macOS] : targets.selectedPlatforms)
-        self._selectedPlatforms = State(initialValue: selected)
-        self._primaryPlatform = State(initialValue: selected.contains(targets.primaryPlatform) ? targets.primaryPlatform : .macOS)
-        self._layoutPolicy = State(initialValue: targets.layoutPolicy)
+    init(document: Binding<HypeDocumentWrapper>, cancelNew: @escaping () -> Void = {}) {
+        _document = document
+        _draft = State(initialValue: StackDesignDraft(stack: document.wrappedValue.document.stack))
+        self.cancelNew = cancelNew
     }
 
+    private var device: HypeDeviceProfile { draft.profile }
+    private var macOnly: Bool { draft.platforms == [.macOS] }
+
     var body: some View {
-        Group {
-            if let pending = pendingResize {
-                resizeConfirmationView(pending: pending)
-            } else {
-                platformSelectionView
+        VStack(alignment: .leading, spacing: 16) {
+            Text(draft.isNew ? "New Stack" : "Stack Settings").font(.title.bold())
+            HStack(spacing: 20) {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("Design for").font(.headline)
+                    HStack(spacing: 6) {
+                        ForEach(HypeTargetPlatform.allCases) { platform in
+                            choice(platform.deviceLabel, symbol: platform.deviceSymbol,
+                                   selected: !draft.custom && platform == device.platform) {
+                                guard draft.custom || platform != device.platform else { return }
+                                let defaults: [HypeTargetPlatform: String] = [.iPhone: "iphone-18-pro-portrait", .iPad: "ipad-pro-11-m5-portrait"]
+                                let profile = defaults[platform].flatMap { HypeDeviceProfileCatalog.profile(id: $0) }
+                                draft.select(profile ?? HypeDeviceProfileCatalog.defaultProfile(for: platform))
+                            }
+                        }
+                        choice("Custom", symbol: "ruler", selected: draft.custom) {
+                            draft.select(HypeDeviceProfileCatalog.defaultProfile(for: .macOS), custom: true)
+                        }
+                    }
+                    sizeControls
+                    if !draft.isNew {
+                        Picker("Canvas", selection: $draft.resize) {
+                            ForEach(StackDesignDraft.Resize.allCases, id: \.self) { action in
+                                Text(action.rawValue).tag(action)
+                            }
+                        }
+                        Text(resizeDetail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Divider()
+                    Text("Also support").font(.headline)
+                    HStack(spacing: 15) {
+                        ForEach(HypeTargetPlatform.allCases.filter { $0 != device.platform }) { platform in
+                            Toggle(platform.deviceLabel, isOn: Binding(
+                                get: { draft.additional.contains(platform) },
+                                set: { enabled in
+                                    if enabled { draft.additional.insert(platform) }
+                                    else { draft.additional.remove(platform) }
+                                }
+                            ))
+                        }
+                    }
+                    Divider()
+                    Text("Layout on other screen sizes").font(.headline)
+                    HStack(spacing: 7) {
+                        ForEach(TargetLayoutPolicy.allCases, id: \.self) { policy in
+                            choice(policy.title, symbol: symbol(for: policy), selected: policy == draft.effectivePolicy) {
+                                draft.choosePolicy(policy)
+                            }
+                            .disabled(macOnly && policy != .fixed)
+                            .help(policy.explanation)
+                        }
+                    }
+                    Text(macOnly ? "Mac uses a fixed canvas. Add another device to choose a responsive layout." : draft.effectivePolicy.explanation)
+                        .foregroundStyle(.secondary).frame(height: 40, alignment: .topLeading)
+                }
+                .frame(width: 423)
+                preview
+            }
+            Divider()
+            HStack {
+                if !draft.isValid {
+                    Label("Enter dimensions from 64 to 8,192 points.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                } else {
+                    Text("Canvas  \(canvasWidth) × \(canvasHeight) pt").monospacedDigit().foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Cancel", action: cancel)
+                .keyboardShortcut(.cancelAction)
+                Button(draft.isNew ? "Create Stack" : "Apply") {
+                    var copy = document
+                    copy.document = draft.applying(to: copy.document)
+                    document = copy
+                    dismiss()
+                }
+                .disabled(!draft.isValid)
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24)
-        .frame(width: 520)
-        .interactiveDismissDisabled(true)
+        .frame(width: 715)
+        .interactiveDismissDisabled()
+        .onExitCommand(perform: cancel)
     }
 
-    // MARK: - Platform selection view
-
-    private var platformSelectionView: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Choose Target Platforms")
-                    .font(.title2.weight(.semibold))
-                Text("Hype will constrain available controls to the platforms selected here and use these targets for layout emulation and deployment.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(HypeTargetPlatform.allCases) { platform in
-                    Toggle(isOn: binding(for: platform)) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(platform.displayName)
-                            Text(description(for: platform))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-
-            Picker("Primary design target", selection: $primaryPlatform) {
-                ForEach(HypeTargetPlatform.allCases.filter { selectedPlatforms.contains($0) }) { platform in
-                    Text(platform.displayName).tag(platform)
-                }
-            }
-            .pickerStyle(.menu)
-
-            Picker("Layout behavior", selection: $layoutPolicy) {
-                Text("Fixed positions").tag(TargetLayoutPolicy.fixed)
-                Text("Scale to fit").tag(TargetLayoutPolicy.scaleToFit)
-                Text("Stretch to fill").tag(TargetLayoutPolicy.stretchToFill)
-            }
-            .pickerStyle(.menu)
-
-            Text("Object palette filtering is strict: only controls that work across every selected target are shown.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-
-            HStack {
-                Spacer()
-                Button("Continue") {
-                    applySelection()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(selectedPlatforms.isEmpty)
-            }
-        }
-        .onChange(of: selectedPlatforms) { _, newValue in
-            if newValue.isEmpty {
-                selectedPlatforms.insert(.macOS)
-            }
-            if !selectedPlatforms.contains(primaryPlatform) {
-                primaryPlatform = selectedPlatforms.sortedByCatalogOrder.first ?? .macOS
-            }
-            // When the selection collapses to macOS-only, macOS does not support
-            // scale or stretch policies (resizable window has no fixed safe area).
-            // Reset the picker so it never shows a value the model would override.
-            if newValue == [.macOS], layoutPolicy != .fixed {
-                layoutPolicy = .fixed
-            }
-        }
-    }
-
-    // MARK: - Resize confirmation view
-
-    @ViewBuilder
-    private func resizeConfirmationView(pending: PendingResize) -> some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Resize Design Canvas?")
-                    .font(.title2.weight(.semibold))
-                Text("Changing the primary target to \(pending.profileName) will resize the design canvas.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                HStack(spacing: 4) {
-                    Text("\(pending.oldWidth) × \(pending.oldHeight)")
-                        .monospacedDigit()
-                    Image(systemName: "arrow.right")
-                    Text("\(pending.newWidth) × \(pending.newHeight)")
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                }
-                .font(.callout.weight(.medium))
-                .padding(.top, 2)
-
-                if pending.hasParts {
-                    Text("Parts placed at absolute coordinates may fall outside the new canvas bounds.")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 2)
-                }
-            }
-
-            Divider()
-
-            VStack(alignment: .leading, spacing: 10) {
-                Button("Resize Only") {
-                    commitResize(pending: pending, rescaleParts: false)
-                }
-                .keyboardShortcut(.defaultAction)
-                .help("Resize the design canvas. Part coordinates are not changed.")
-
-                if pending.hasParts {
-                    Button("Resize and Rescale Parts") {
-                        commitResize(pending: pending, rescaleParts: true)
-                    }
-                    .help("Resize the canvas and proportionally scale all part coordinates to the new size.")
-                }
-
-                Button("Cancel") {
-                    pendingResize = nil
-                }
-                .keyboardShortcut(.escape)
-            }
-        }
-    }
-
-    // MARK: - Private helpers
-
-    private func binding(for platform: HypeTargetPlatform) -> Binding<Bool> {
-        Binding(
-            get: { selectedPlatforms.contains(platform) },
-            set: { isOn in
-                if isOn {
-                    selectedPlatforms.insert(platform)
-                } else if selectedPlatforms.count > 1 {
-                    selectedPlatforms.remove(platform)
-                }
-            }
-        )
-    }
-
-    private func description(for platform: HypeTargetPlatform) -> String {
-        switch platform {
-        case .macOS:
-            return "Desktop runtime with pointer, keyboard, menus, and resizable windows. Default for new stacks."
-        case .iPhone:
-            return "Touch-first phone layout with safe areas and smaller portrait/landscape profiles."
-        case .iPad:
-            return "Tablet layout with larger safe-area-aware profiles and optional pointer/keyboard use later."
-        case .tvOS:
-            return "Focus-remote runtime with 16:9 layout and a smaller supported-control set."
-        }
-    }
-
-    private func applySelection() {
-        let ordered = selectedPlatforms.sortedByCatalogOrder
-        let primary = selectedPlatforms.contains(primaryPlatform) ? primaryPlatform : (ordered.first ?? .macOS)
-
-        var targets = StackDeploymentTargets(
-            selectedPlatforms: ordered,
-            primaryPlatform: primary,
-            selectionPromptAcknowledged: true,
-            supportedOrientations: orientations(for: ordered),
-            layoutPolicy: layoutPolicy
-        )
-        targets.normalize()
-        // Clamp-only: explicit user choice; no auto-promotion to scaleToFit.
-        targets.layoutPolicy = targets.clampedLayoutPolicy(layoutPolicy)
-
-        let oldWidth = document.document.stack.width
-        let oldHeight = document.document.stack.height
-        let newProfile = HypeDeviceProfileCatalog.defaultProfile(for: primary)
-        let newWidth = newProfile.width
-        let newHeight = newProfile.height
-        let hasParts = !document.document.parts.isEmpty
-
-        // If the primary profile dimensions change AND the stack has parts,
-        // confirm with the user before committing so coords are never silently moved.
-        if (newWidth != oldWidth || newHeight != oldHeight), hasParts {
-            pendingResize = PendingResize(
-                targets: targets,
-                oldWidth: oldWidth,
-                oldHeight: oldHeight,
-                newWidth: newWidth,
-                newHeight: newHeight,
-                profileName: newProfile.displayName,
-                hasParts: hasParts
-            )
-            return
-        }
-
-        // No dimension change, or no parts: commit directly without confirmation.
-        commitTargets(targets, newWidth: newWidth, newHeight: newHeight, rescaleParts: false, oldWidth: oldWidth, oldHeight: oldHeight)
-    }
-
-    /// Commit the resize action (from the confirmation step).
-    private func commitResize(pending: PendingResize, rescaleParts: Bool) {
-        commitTargets(
-            pending.targets,
-            newWidth: pending.newWidth,
-            newHeight: pending.newHeight,
-            rescaleParts: rescaleParts,
-            oldWidth: pending.oldWidth,
-            oldHeight: pending.oldHeight
-        )
-    }
-
-    /// Apply the new deployment targets and canvas size, optionally rescaling parts.
-    ///
-    /// Part rescale mutates `left/top/width/height` proportionally. This is the
-    /// ONLY place where authored part coordinates are moved; it requires an explicit
-    /// "Resize and rescale" user choice. The mutation is made via the `document`
-    /// binding, which records it as a single undoable group ("Resize Stack").
-    ///
-    /// Constraint `distance` values are NOT rescaled in v1 — they re-solve against
-    /// live bounds at render time. (Known limitation; comment preserved for follow-up.)
-    private func commitTargets(
-        _ targets: StackDeploymentTargets,
-        newWidth: Int,
-        newHeight: Int,
-        rescaleParts: Bool,
-        oldWidth: Int,
-        oldHeight: Int
-    ) {
-        document.document.stack.deploymentTargets = targets
-        document.document.stack.width = newWidth
-        document.document.stack.height = newHeight
-        document.document.stack.modifiedAt = Date()
-
-        if rescaleParts {
-            // Guard against divide-by-zero on a degenerate old canvas.
-            let sx = Double(newWidth) / Double(max(1, oldWidth))
-            let sy = Double(newHeight) / Double(max(1, oldHeight))
-            for i in document.document.parts.indices {
-                document.document.parts[i].left   *= sx
-                document.document.parts[i].top    *= sy
-                document.document.parts[i].width  *= sx
-                document.document.parts[i].height *= sy
-            }
-            // Note: LayoutConstraint.distance values are not rescaled here.
-            // They re-solve against the new canvas bounds at render/export time.
-        }
-
-        pendingResize = nil
+    private func cancel() {
+        if draft.isNew { cancelNew() }
         dismiss()
     }
 
-    private func orientations(for platforms: [HypeTargetPlatform]) -> [HypeTargetOrientation] {
-        if platforms == [.macOS] {
-            return [.resizable]
-        }
-        var result: [HypeTargetOrientation] = []
-        if platforms.contains(.macOS) { result.append(.resizable) }
-        if platforms.contains(.iPhone) || platforms.contains(.iPad) { result.append(contentsOf: [.portrait, .landscape]) }
-        if platforms.contains(.tvOS) { result.append(.landscape) }
-        return Array(Set(result)).sorted { lhs, rhs in
-            let lhsIndex = HypeTargetOrientation.allCases.firstIndex(of: lhs) ?? 0
-            let rhsIndex = HypeTargetOrientation.allCases.firstIndex(of: rhs) ?? 0
-            return lhsIndex < rhsIndex
+    private var canvasWidth: Int { draft.resize == .keep ? draft.originalWidth : draft.width }
+    private var canvasHeight: Int { draft.resize == .keep ? draft.originalHeight : draft.height }
+
+    private var resizeDetail: String {
+        switch draft.resize {
+        case .keep: return "Keep the current \(draft.originalWidth) × \(draft.originalHeight) canvas and all part positions."
+        case .canvas: return "Change canvas size only. Parts and paint outside the edges will be clipped."
+        case .fit: return "Fit all cards’ parts and text proportionally. Canvas pins and paint stay unchanged."
         }
     }
-}
 
-// MARK: - Supporting types
+    @ViewBuilder private var sizeControls: some View {
+        if draft.custom {
+            HStack {
+                TextField("Width", text: $draft.widthText)
+                Text("×")
+                TextField("Height", text: $draft.heightText)
+                Text("pt")
+            }
+            .disabled(draft.resize == .keep)
+        } else if let rotated = device.rotated {
+            HStack {
+                Picker("", selection: Binding(
+                    get: { device.id },
+                    set: { id in
+                        if let next = HypeDeviceProfileCatalog.profile(id: id) { draft.select(next) }
+                    }
+                )) {
+                    ForEach(HypeDeviceProfileCatalog.profiles(for: [device.platform]).filter { $0.orientation == device.orientation }) {
+                        Text($0.deviceName).tag($0.id)
+                    }
+                }
+                .labelsHidden().accessibilityLabel("Device")
+                Picker("", selection: Binding(
+                    get: { device.orientation },
+                    set: { if $0 != device.orientation { draft.select(rotated) } }
+                )) {
+                    Text("Portrait").tag(HypeTargetOrientation.portrait)
+                    Text("Landscape").tag(HypeTargetOrientation.landscape)
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 177).accessibilityLabel("Orientation")
+            }
+        } else {
+            Text(device.platform == .tvOS ? "1080p  ·  1920 × 1080 pt" : "Standard card  ·  800 × 600 pt")
+                .foregroundStyle(.secondary).frame(height: 22)
+        }
+    }
 
-/// Captures the pending resize parameters so the confirmation step can display
-/// dimension info and the commit step can apply changes without re-deriving them.
-private struct PendingResize {
-    let targets: StackDeploymentTargets
-    let oldWidth: Int
-    let oldHeight: Int
-    let newWidth: Int
-    let newHeight: Int
-    let profileName: String
-    let hasParts: Bool
-}
+    private func symbol(for policy: TargetLayoutPolicy) -> String {
+        switch policy {
+        case .fixed: "pin"
+        case .scaleToFit: "arrow.down.right.and.arrow.up.left"
+        case .stretchToFill: "arrow.up.left.and.arrow.down.right"
+        case .adaptive: "rectangle.3.group"
+        }
+    }
 
-private extension Set where Element == HypeTargetPlatform {
-    var sortedByCatalogOrder: [HypeTargetPlatform] {
-        HypeTargetPlatform.allCases.filter { contains($0) }
+    private func choice(_ name: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol).font(.system(size: 19)).frame(height: 24)
+                Text(name).font(.system(size: 12, weight: .medium))
+            }
+            .frame(maxWidth: .infinity).frame(height: 61)
+            .background(selected ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).stroke(selected ? Color.accentColor : .secondary.opacity(0.22), lineWidth: selected ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+
+    private var preview: some View {
+        let profile = previewProfile
+        let factor = min(181 / CGFloat(profile.width), 246 / CGFloat(profile.height))
+        let isSample = document.document.parts.isEmpty && document.document.paintLayers.isEmpty
+        let card = isSample ? example : draft.applying(to: document.document)
+        return VStack(spacing: 12) {
+            Text(isSample ? "Example layout" : "First card").font(.headline)
+            ZStack {
+                if let id = card.sortedCards.first?.id {
+                    TargetPreviewCanvasView(document: card, cardId: id, profile: profile)
+                        .accessibilityHidden(true)
+                        .overlay(alignment: .topLeading) {
+                            Rectangle().strokeBorder(Color.blue, style: StrokeStyle(lineWidth: 1 / factor, dash: [4 / factor, 3 / factor]))
+                                .frame(width: CGFloat(profile.usableWidth), height: CGFloat(profile.usableHeight))
+                                .offset(x: profile.safeArea.left, y: profile.safeArea.top)
+                        }
+                        .scaleEffect(factor)
+                        .frame(width: CGFloat(profile.width) * factor, height: CGFloat(profile.height) * factor)
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.45)))
+                        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                }
+            }.frame(height: 246)
+            Text("\(profile.width) × \(profile.height) pt").monospacedDigit()
+            Label("Safe area  \(profile.usableWidth) × \(profile.usableHeight)", systemImage: "rectangle.dashed")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(width: 224).padding(.vertical, 18)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var previewProfile: HypeDeviceProfile {
+        guard device.platform == .macOS, draft.isValid else { return device }
+        var result = device
+        result.width = max(1, canvasWidth)
+        result.height = max(1, canvasHeight)
+        return result
+    }
+
+    private var example: HypeDocument {
+        var doc = HypeDocument.newDocument()
+        doc.stack.deploymentTargets.layoutPolicy = draft.effectivePolicy
+        let id = doc.cards[0].id
+        for (x, y, w, h, color) in [(32, 36, 170, 85, "#1466CF"), (32, 160, 736, 258, "#BFD9FD"), (32, 452, 290, 40, "#6C869E")] {
+            var shape = Part(partType: .shape, cardId: id, left: Double(x), top: Double(y), width: Double(w), height: Double(h))
+            shape.fillColor = color
+            shape.strokeWidth = 0
+            doc.addPart(shape)
+        }
+        var button = Part(partType: .button, cardId: id, name: "Next", left: 588, top: 498, width: 180, height: 68)
+        button.textSize = 31
+        doc.addPart(button)
+        return doc
     }
 }

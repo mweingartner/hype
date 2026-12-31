@@ -4922,7 +4922,7 @@ public struct HypeToolExecutor: Sendable {
                 document.stack.deploymentTargets.primaryPlatform = platform
             case "layoutpolicy", "targetlayoutpolicy", "target_layout_policy":
                 guard let policy = TargetLayoutPolicy.parse(value) else {
-                    return "Invalid value for layoutPolicy: '\(value)' (expected fixed, scaleToFit, or stretchToFill)"
+                    return "Invalid value for layoutPolicy: '\(value)' (expected fixed, scaleToFit, stretchToFill, or adaptive)"
                 }
                 // Clamp-only: programmatic setter respects explicit choice but
                 // macOS-only stacks always revert to .fixed.

@@ -165,13 +165,16 @@ public struct HypeSimulatorLaunchResult: Sendable, Equatable {
     public var appBundleURL: URL
     public var manifest: HypeRuntimePackageManifest
     public var device: HypeSimulatorDevice
+    public var simulatorUIOpened: Bool
 
     public init(
         packageURL: URL,
         appBundleURL: URL,
         manifest: HypeRuntimePackageManifest,
-        device: HypeSimulatorDevice
+        device: HypeSimulatorDevice,
+        simulatorUIOpened: Bool = true
     ) {
+        self.simulatorUIOpened = simulatorUIOpened
         self.packageURL = packageURL
         self.appBundleURL = appBundleURL
         self.manifest = manifest
@@ -229,6 +232,7 @@ public actor HypeSimulatorRuntimeLauncher {
         document: HypeDocument,
         platform: HypeTargetPlatform,
         device: HypeSimulatorDevice,
+        orientation: HypeTargetOrientation? = nil,
         outputDirectory: URL? = nil
     ) async throws -> HypeSimulatorLaunchResult {
         guard Self.supportsSimulator(platform) else {
@@ -288,31 +292,37 @@ public actor HypeSimulatorRuntimeLauncher {
         }
 
         try await boot(device)
-        await openSimulatorUI(for: device)
+        let opened = await openSimulatorUI(for: device)
         try await runRequired(
             executableURL: Self.xcrunURL,
             arguments: ["simctl", "install", device.udid, appBundleURL.path]
         )
-        try await runRequired(
-            executableURL: Self.xcrunURL,
-            arguments: ["simctl", "launch", device.udid, manifest.bundleIdentifier]
-        )
+        var arguments = ["simctl", "launch", "--terminate-running-process", device.udid, manifest.bundleIdentifier]
+        if platform == .iPhone, let orientation, orientation != .resizable {
+            arguments += ["-HypeSimulatorOrientation", orientation.rawValue]
+        }
+        try await runRequired(executableURL: Self.xcrunURL, arguments: arguments)
 
         return HypeSimulatorLaunchResult(
             packageURL: package.packageURL,
             appBundleURL: appBundleURL,
             manifest: manifest,
-            device: device
+            device: device,
+            simulatorUIOpened: opened
         )
     }
 
-    private func openSimulatorUI(for device: HypeSimulatorDevice) async {
-        _ = try? await commandRunner.run(
-            HypeSimulatorCommand(
+    private func openSimulatorUI(for device: HypeSimulatorDevice) async -> Bool {
+        // Xcode 27 moved simulator windows into Device Hub. Older Xcode
+        // versions still use Simulator. A headless launch can also succeed.
+        for app in [["-b", "com.apple.dt.Devices"], ["-a", "Simulator"]] {
+            let command = HypeSimulatorCommand(
                 executableURL: Self.openURL,
-                arguments: ["-a", "Simulator", "--args", "-CurrentDeviceUDID", device.udid]
+                arguments: app + ["--args", "-CurrentDeviceUDID", device.udid]
             )
-        )
+            if let result = try? await commandRunner.run(command), result.succeeded { return true }
+        }
+        return false
     }
 
     public static func decodeAvailableDevices(from data: Data) throws -> [HypeSimulatorDevice] {
@@ -342,12 +352,13 @@ public actor HypeSimulatorRuntimeLauncher {
 
     public static func preferredDevice(
         from devices: [HypeSimulatorDevice],
-        for platform: HypeTargetPlatform
+        for platform: HypeTargetPlatform,
+        matching profile: HypeDeviceProfile? = nil
     ) -> HypeSimulatorDevice? {
-        devices
-            .filter { $0.platform == platform }
-            .sorted(by: simulatorSort)
-            .first
+        let available = devices.filter { $0.platform == platform }.sorted(by: simulatorSort)
+        if let profile, profile.platform == platform,
+           let match = available.first(where: { $0.name == profile.deviceName }) { return match }
+        return available.first
     }
 
     public static func supportsSimulator(_ platform: HypeTargetPlatform) -> Bool {

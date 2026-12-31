@@ -108,7 +108,7 @@ public struct RuntimeAIToolExecutor: Sendable {
                 .map { "\($0.name) [\($0.partType.rawValue)]" }
             return RuntimeAIToolResult(name: call.name, output: rows.joined(separator: "\n"))
         case "target_profile":
-            let profile = HypeDeviceProfileCatalog.defaultProfile(for: targetPlatform)
+            let profile = document.stack.deploymentProfile(for: targetPlatform)
             return RuntimeAIToolResult(
                 name: call.name,
                 output: "\(profile.displayName) \(profile.width)x\(profile.height), input=\(profile.inputModel.rawValue), safeArea=\(profile.safeArea.top),\(profile.safeArea.left),\(profile.safeArea.bottom),\(profile.safeArea.right)"

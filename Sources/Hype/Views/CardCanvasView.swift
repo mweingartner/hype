@@ -1016,12 +1016,10 @@ struct CardCanvasView: NSViewRepresentable {
             let relevantConstraints = doc.constraints.filter { partIds.contains($0.sourcePartId) }
             guard !relevantConstraints.isEmpty else { return }
 
-            // Use the actual canvas bounds so constraints resolve
-            // to the live window dimensions, not the fixed stack
-            // model size. The stack width/height is a minimum, not
-            // a hard cap on where parts can be positioned.
-            let cw = Double(nsView?.bounds.width ?? CGFloat(doc.stack.width))
-            let ch = Double(nsView?.bounds.height ?? CGFloat(doc.stack.height))
+            // Explicit pin creation is an authoring operation. Its coordinates
+            // always belong to the stack, regardless of window size or zoom.
+            let cw = Double(doc.stack.width)
+            let ch = Double(doc.stack.height)
             let solver = ConstraintSolver()
             let updates = solver.solve(
                 constraints: relevantConstraints,
@@ -3753,31 +3751,7 @@ class CardCanvasNSView: NSView {
             toolTipTagToPartId.removeAll()
             registeredToolTipDescriptors.removeAll()
             activeCursorDescriptor = nil
-            // Remove frame change observer
-            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: self)
-        } else {
-            // Observe frame changes to resolve constraints on resize
-            postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(viewFrameDidChange),
-                name: NSView.frameDidChangeNotification,
-                object: self
-            )
         }
-    }
-
-    @objc private func viewFrameDidChange(_ notification: Notification) {
-        // Resolve layout constraints whenever the view is resized
-        coordinator?.resolveConstraints()
-        needsDisplay = true
-    }
-
-    override func viewDidEndLiveResize() {
-        super.viewDidEndLiveResize()
-        // Final constraint resolution after user finishes resizing
-        coordinator?.resolveConstraints()
-        needsDisplay = true
     }
 
     override func resetCursorRects() {

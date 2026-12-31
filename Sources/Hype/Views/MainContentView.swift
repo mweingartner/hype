@@ -1,112 +1,6 @@
 import SwiftUI
 import HypeCore
 
-/// Return the live canvas dimensions by finding the actual
-/// `CardCanvasNSView` in the key window's view hierarchy.
-/// Falls back to the stack model dimensions when no canvas is
-/// found (e.g. during tests or before the window is shown).
-///
-/// IMPORTANT: uses the CardCanvasNSView's bounds — NOT the
-/// window's contentView bounds, which includes the toolbar,
-/// sidebar, and status bar. Using the wrong bounds causes
-/// bottom-constrained parts to render below the visible canvas
-/// edge on card navigation.
-@MainActor
-private func liveCanvasSize(fallbackStack stack: Stack) -> (Double, Double) {
-    if let window = NSApp?.keyWindow ?? NSApp?.mainWindow,
-       let canvas = findCardCanvas(in: window.contentView) {
-        let size = canvas.bounds.size
-        if size.width > 0, size.height > 0 {
-            return (Double(size.width), Double(size.height))
-        }
-    }
-    return (Double(stack.width), Double(stack.height))
-}
-
-/// Recursively search the view hierarchy for a CardCanvasNSView.
-@MainActor
-private func findCardCanvas(in view: NSView?) -> CardCanvasNSView? {
-    guard let view = view else { return nil }
-    if let canvas = view as? CardCanvasNSView { return canvas }
-    for subview in view.subviews {
-        if let found = findCardCanvas(in: subview) { return found }
-    }
-    return nil
-}
-
-private struct TargetCanvasFrameModifier: ViewModifier {
-    let stack: Stack
-    let emulatedProfile: HypeDeviceProfile?
-
-    func body(content: Content) -> some View {
-        if let emulatedProfile {
-            content
-                .frame(width: CGFloat(emulatedProfile.width), height: CGFloat(emulatedProfile.height))
-        } else {
-            content
-                .frame(minWidth: CGFloat(stack.width), minHeight: CGFloat(stack.height))
-        }
-    }
-}
-
-/// Non-animated overlay banner shown when `.fixed` emulation is active and one
-/// or more parts extend beyond the target device frame.
-///
-/// Overflow is a visual+textual signal only — no part coordinates are moved.
-/// The color (orange) is always paired with descriptive text to satisfy WCAG AA
-/// (no color-only signal). No animation is used; honors `accessibilityReduceMotion`.
-private struct FixedEmulationOverflowIndicator: View {
-    let document: HypeDocument
-    let cardId: UUID
-    let profile: HypeDeviceProfile
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var overflowCount: Int {
-        let resolution = LayoutResolver().resolve(
-            document: document,
-            profile: profile,
-            cardId: cardId
-        )
-        return TargetPreviewOverflow.overflowingPartIds(
-            resolution: resolution,
-            profile: profile
-        ).count
-    }
-
-    var body: some View {
-        // Resolve once per render pass (a single LayoutResolver.resolve), then
-        // reuse the count for the guard, the label, and the accessibility text.
-        let count = overflowCount
-        if count > 0 {
-            HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(overflowMessage(count: count))
-                    .font(.system(size: 10, weight: .medium))
-            }
-            .foregroundStyle(Color.orange)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(Color.orange.opacity(0.12))
-            )
-            .overlay(
-                Capsule(style: .continuous)
-                    .stroke(Color.orange.opacity(0.35), lineWidth: 0.5)
-            )
-            .padding(.top, 8)
-            .accessibilityLabel(overflowMessage(count: count))
-        }
-    }
-
-    private func overflowMessage(count: Int) -> String {
-        let plural = count == 1 ? "part extends" : "parts extend"
-        return "\(count) \(plural) beyond the \(profile.displayName) frame and will be clipped at runtime."
-    }
-}
-
 private struct ScriptActivityStatusControl: View {
     let runningScripts: [RuntimeStatusSnapshot.RunningScriptSummary]
     var action: () -> Void
@@ -329,6 +223,8 @@ struct MainContentView: View {
     @State private var showTargetSelectionSheet: Bool = false
     @State private var showSimulatorLaunchSheet: Bool = false
     @State private var emulatedProfileId: String?
+    @State private var canvasZoom: CGFloat = 0
+    @State private var cancelNewStack = false
     @State private var debuggerConnectionCount = 0
     @State private var displayedRunningScripts: [RuntimeStatusSnapshot.RunningScriptSummary] = []
     @State private var scriptActivityTask: Task<Void, Never>?
@@ -370,6 +266,7 @@ struct MainContentView: View {
     private var authoringCommandContext: HypeAuthoringCommandContext {
         HypeAuthoringCommandContext(
             userLevel: activeUserLevel,
+            previewing: emulatedProfile != nil,
             canDuplicateSelection: canDuplicateSelectedParts,
             duplicateSelection: duplicateSelectedParts,
             layerTransferTitle: layerTransferTitle,
@@ -412,18 +309,7 @@ struct MainContentView: View {
 
     private var emulatedProfile: HypeDeviceProfile? {
         guard let emulatedProfileId else { return nil }
-        return HypeDeviceProfileCatalog.profile(id: emulatedProfileId)
-    }
-
-    /// The effective layout policy during emulation.
-    ///
-    /// Returns `nil` when no emulation is active. When emulation is on,
-    /// returns the stack's current layout policy, which governs whether the
-    /// canvas shows the live editor (`.fixed`) or the read-only preview
-    /// (`.scaleToFit` / `.stretchToFill`).
-    private var emulationLayoutPolicy: TargetLayoutPolicy? {
-        guard emulatedProfile != nil else { return nil }
-        return document.document.stack.deploymentTargets.layoutPolicy
+        return HypeDeviceProfileCatalog.profile(id: emulatedProfileId)?.sizedForCanvas(document.document.stack)
     }
 
     private var effectiveCurrentCardId: UUID? {
@@ -703,7 +589,7 @@ struct MainContentView: View {
             // canvas reclaims the width. In runtime mode the panel
             // stays available because Run/Edit toggle still lives
             // there, but the tool palette inside it goes blank.
-            if objectsPanelVisible {
+            if objectsPanelVisible && emulatedProfile == nil {
                 ObjectsToolPanel(
                     currentTool: $currentTool,
                     selectedPartIds: $selectedPartIds,
@@ -716,7 +602,7 @@ struct MainContentView: View {
             }
 
             canvasArea
-            sidePanels
+            if emulatedProfile == nil { sidePanels }
         }
         .toolbar {
             ToolbarItemGroup(placement: .automatic) {
@@ -857,20 +743,13 @@ struct MainContentView: View {
                 currentTool = .select
             }
         }
-        // Side-effect-free observation hooks — these trigger canvasArea re-evaluation
-        // so emulation preview stays in sync when layout policy or primary platform
-        // changes without an explicit emulation toggle. No auto-resize or
-        // coordinate movement happens here; resize confirmation is owned by the sheet.
-        .onChange(of: document.document.stack.deploymentTargets.layoutPolicy) { _, _ in
-            // No action needed: SwiftUI re-evaluates canvasArea which reads
-            // emulationLayoutPolicy. This onChange is a visibility prompt only.
-        }
-        .onChange(of: document.document.stack.deploymentTargets.primaryPlatform) { _, _ in
-            // Reserved for Part 5 interactive resize confirmation (owned by the
-            // StackTargetSelectionSheet). Programmatic AI/script primary changes
-            // set primaryPlatform directly without a resize or confirmation.
+        .onChange(of: document.document.stack.deploymentTargets) { _, targets in
+            if let profile = emulatedProfile, !targets.selectedPlatforms.contains(profile.platform) {
+                chooseProfile(targets.primaryProfile)
+            }
         }
         .onChange(of: document.document.stack.userLevel) { _, _ in
+            if !activeUserLevel.canAuthorObjects { chooseProfile(nil) }
             coerceCurrentToolForUserLevel()
         }
         .onReceive(NotificationCenter.default.publisher(for: .setTargetEmulation)) { notification in
@@ -880,84 +759,76 @@ struct MainContentView: View {
                 isKeyDocument: isKeyDocument
             ) else { return }
             let profileId = notification.userInfo?["profileId"] as? String
-            emulatedProfileId = profileId?.isEmpty == false ? profileId : nil
-            Task { @MainActor in
-                resolveConstraints()
-            }
+            chooseProfile(profileId.flatMap { HypeDeviceProfileCatalog.profile(id: $0) })
         }
         .sheet(isPresented: $showNetworkPanel) {
             NetworkPanelView(document: trackedDocumentBinding, runtimeStatus: runtimeStatus)
         }
-        .sheet(isPresented: $showTargetSelectionSheet) {
-            StackTargetSelectionSheet(document: trackedDocumentBinding)
+        .sheet(isPresented: $showTargetSelectionSheet, onDismiss: {
+            guard cancelNewStack else { return }
+            cancelNewStack = false
+            guard let window = hostingWindow else { return }
+            DispatchQueue.main.async { window.performClose(nil) }
+        }) {
+            StackTargetSelectionSheet(document: trackedDocumentBinding) { cancelNewStack = true }
         }
         .sheet(isPresented: $showSimulatorLaunchSheet) {
-            SimulatorLaunchSheet(document: trackedDocumentBinding)
+            SimulatorLaunchSheet(document: trackedDocumentBinding, preview: emulatedProfile)
         }
     }
 
     // MARK: - Canvas and Panels
 
+    private func chooseProfile(_ profile: HypeDeviceProfile?) {
+        emulatedProfileId = profile?.id
+        canvasZoom = 0
+        selectedPartIds = []
+    }
+
     @ViewBuilder
     private var canvasArea: some View {
         VStack(spacing: 0) {
             if let cardId = effectiveCurrentCardId {
-                // Branch on emulation state and layout policy:
-                //   - No emulation, or emulation + .fixed: show the live editable canvas.
-                //   - Emulation + .scaleToFit / .stretchToFill: show a read-only
-                //     layout preview rendered from LayoutResolver output (same
-                //     projection as export). The live canvas is not shown to
-                //     avoid coordinate-space ambiguity — scaleEffect/transformEffect
-                //     are never applied to the live CardCanvasView.
-                if let profile = emulatedProfile,
-                   let policy = emulationLayoutPolicy,
-                   policy != .fixed {
-                    // Read-only scaled/stretched preview. Authoring paused.
-                    // No animation on the swap — honors reduce-motion.
-                    TargetPreviewCanvasView(
-                        document: document.document,
-                        cardId: cardId,
-                        profile: profile
+                if activeUserLevel.canAuthorObjects && !isRuntimeMode {
+                    DeviceCanvasToolbar(
+                        document: document.document, cardId: cardId, profile: emulatedProfile,
+                        zoom: $canvasZoom, choose: chooseProfile,
+                        settings: { showTargetSelectionSheet = true },
+                        simulate: { showSimulatorLaunchSheet = true }
                     )
-                    .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
-                    .modifier(TargetCanvasFrameModifier(stack: document.document.stack, emulatedProfile: profile))
-                    .background(resolvedTheme.canvasMargin.swiftUIColor)
-                } else {
-                    // Live editable canvas. For .fixed emulation, show
-                    // it framed at device size (with optional overflow indicator).
-                    CardCanvasView(
-                        document: trackedDocumentBinding,
-                        currentCardId: cardId,
-                        currentTool: currentTool,
-                        selectedPartIds: $selectedPartIds,
-                        editingBackground: editingBackground,
-                        paintColorHex: paintColor.toHex(),
-                        pencilRadius: Int(pencilRadius)
-                    )
-                    .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
-                    .modifier(TargetCanvasFrameModifier(stack: document.document.stack, emulatedProfile: emulatedProfile))
-                    // Overflow indicator for .fixed emulation: shown as a non-animated
-                    // dashed border + text caption when parts extend beyond the device frame.
-                    .overlay(alignment: .top) {
-                        if let profile = emulatedProfile,
-                           emulationLayoutPolicy == .fixed {
-                            FixedEmulationOverflowIndicator(
-                                document: document.document,
-                                cardId: cardId,
-                                profile: profile
+                }
+                GeometryReader { proxy in
+                    let size = CGSize(width: max(1, emulatedProfile?.width ?? document.document.stack.width),
+                                      height: max(1, emulatedProfile?.height ?? document.document.stack.height))
+                    let fit = min(1, max(0.001, min((proxy.size.width - 24) / size.width,
+                                                  (proxy.size.height - 24) / size.height)))
+                    let zoom = canvasZoom == 0 ? fit : canvasZoom
+                    if let profile = emulatedProfile {
+                        PreviewViewport(document: document.document, cardId: cardId, profile: profile,
+                                        viewport: proxy.size, zoom: zoom)
+                            .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
+                    } else {
+                        DeviceCanvas(size: size, zoom: zoom) {
+                            CardCanvasView(
+                                document: trackedDocumentBinding,
+                                currentCardId: cardId,
+                                currentTool: currentTool,
+                                selectedPartIds: $selectedPartIds,
+                                editingBackground: editingBackground,
+                                paintColorHex: paintColor.toHex(),
+                                pencilRadius: Int(pencilRadius)
                             )
+                            .frame(width: size.width, height: size.height)
+                            .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
+                            .environment(\.hypeTheme, resolvedTheme)
                         }
                     }
-                    // Canvas margin — the area visible when the window
-                    // is larger than the card. Pulls from the active
-                    // theme's canvasMargin so a Sunset theme tints the
-                    // surround warm and a Neon theme drops it to near-
-                    // black, matching the card surface.
-                    .background(resolvedTheme.canvasMargin.swiftUIColor)
                 }
+                .frame(minWidth: 460, minHeight: 240)
+                .background(resolvedTheme.canvasMargin.swiftUIColor)
             } else {
                 Text("No cards in stack")
-                    .frame(minWidth: CGFloat(document.document.stack.width), minHeight: CGFloat(document.document.stack.height))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(resolvedTheme.canvasMargin.swiftUIColor)
             }
 
@@ -1182,45 +1053,31 @@ struct MainContentView: View {
         }
         await dispatchLifecycleAsync("openCard", targetId: newCardId, currentCardId: newCardId)
 
-        // Resolve constraints for the new card
-        resolveConstraints()
-    }
-
-    /// Resolve layout constraints for all parts on the current card.
-    private func resolveConstraints() {
-        guard let cardId = effectiveCurrentCardId else { return }
-        let solver = ConstraintSolver()
-        let cardParts = document.document.partsForCard(cardId)
-        let card = document.document.cards.first(where: { $0.id == cardId })
-        let bgParts = card.map { document.document.partsForBackground($0.backgroundId) } ?? []
-        let allParts = cardParts + bgParts
-        let partIds = Set(allParts.map(\.id))
-        let relevantConstraints = document.document.constraints.filter { partIds.contains($0.sourcePartId) }
-
-        // Use the actual canvas bounds so constraints resolve to
-        // the live window edges. Fall back to stack dimensions
-        // if the window isn't available.
-        let (cw, ch) = liveCanvasSize(fallbackStack: document.document.stack)
-        let updates = solver.solve(
-            constraints: relevantConstraints,
-            parts: allParts,
-            canvasWidth: cw,
-            canvasHeight: ch
-        )
-
-        mutateDocument(actionName: "Resolve Layout Constraints") { document in
-            for (partId, geom) in updates {
-                document.updatePart(id: partId) {
-                    $0.left = geom.left
-                    $0.top = geom.top
-                    $0.width = geom.width
-                    $0.height = geom.height
-                }
-            }
-        }
     }
 
     private func exportRuntimePackages() {
+        let snapshot = document.document
+        let planner = StackDeploymentPlanner()
+        let blocking = planner.validationReports(for: snapshot).flatMap(\.issues)
+        if !blocking.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Some parts cannot be exported"
+            alert.informativeText = blocking.prefix(8).map {
+                "\($0.platform.deviceLabel) · \($0.partName.isEmpty ? $0.partType.rawValue : $0.partName) — \($0.reason)"
+            }.joined(separator: "\n")
+            alert.runModal()
+            return
+        }
+        let profiles = snapshot.stack.deploymentTargets.selectedProfiles.map { $0.sizedForCanvas(snapshot.stack) }
+        let issues = LayoutIssueButton.messages(snapshot, profiles: profiles)
+        if !issues.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Review \(issues.count) layout issues across selected devices"
+            alert.informativeText = issues.prefix(4).joined(separator: "\n\n") + "\n\nUse Preview to check the affected cards or adjust the layout in Stack Settings."
+            alert.addButton(withTitle: "Review in Editor")
+            alert.addButton(withTitle: "Export Anyway")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
         let panel = NSOpenPanel()
         panel.title = "Choose Runtime Package Export Folder"
         panel.prompt = "Export"
@@ -1232,15 +1089,20 @@ struct MainContentView: View {
             guard response == .OK, let directory = panel.url else { return }
             do {
                 let results = try TargetRuntimePackageBuilder().buildPackages(
-                    for: document.document,
+                    for: snapshot,
                     at: directory
                 )
+                NSWorkspace.shared.activateFileViewerSelecting(results.map(\.packageURL))
                 let packageNames = results.map { $0.packageURL.lastPathComponent }.joined(separator: ", ")
                 HypeLogger.shared.info(
                     "Exported runtime package artifacts: \(packageNames)",
                     source: "TargetRuntimePackageBuilder"
                 )
             } catch {
+                let alert = NSAlert()
+                alert.messageText = "Runtime export failed"
+                alert.informativeText = error.localizedDescription
+                alert.runModal()
                 HypeLogger.shared.error(
                     "Runtime package export failed: \(error.localizedDescription)",
                     source: "TargetRuntimePackageBuilder"
@@ -1401,6 +1263,7 @@ struct MainContentView: View {
         syncRuntimeDocument(updated)
 
         if enabled {
+            chooseProfile(nil)
             // Entering runtime mode: clear authoring side-effects.
             currentTool = .browse
             selectedPartIds = []
@@ -2006,36 +1869,6 @@ private struct NavigationHandlers: ViewModifier {
         }
         await dispatchLifecycleAsync("openCard", targetId: newCardId, currentCardId: newCardId)
 
-        // Resolve constraints for the new card
-        resolveConstraints(document: &document.document, cardId: newCardId)
-    }
-
-    /// Resolve layout constraints for all parts on a card.
-    private func resolveConstraints(document: inout HypeDocument, cardId: UUID) {
-        let solver = ConstraintSolver()
-        let cardParts = document.partsForCard(cardId)
-        let card = document.cards.first(where: { $0.id == cardId })
-        let bgParts = card.map { document.partsForBackground($0.backgroundId) } ?? []
-        let allParts = cardParts + bgParts
-        let partIds = Set(allParts.map(\.id))
-        let relevantConstraints = document.constraints.filter { partIds.contains($0.sourcePartId) }
-
-        let (cw, ch) = liveCanvasSize(fallbackStack: document.stack)
-        let updates = solver.solve(
-            constraints: relevantConstraints,
-            parts: allParts,
-            canvasWidth: cw,
-            canvasHeight: ch
-        )
-
-        for (partId, geom) in updates {
-            document.updatePart(id: partId) {
-                $0.left = geom.left
-                $0.top = geom.top
-                $0.width = geom.width
-                $0.height = geom.height
-            }
-        }
     }
 
     /// Cycle through every card in the deck with a 1-second pause, then return to the first card.

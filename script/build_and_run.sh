@@ -243,6 +243,21 @@ if [ -d "$ROOT_DIR/Sources/Hype/Resources" ]; then
   /usr/bin/ditto "$ROOT_DIR/Sources/Hype/Resources" "$APP_RESOURCES"
 fi
 
+# Export from the installed app even when the checkout is absent. Include
+# only runtime source files, never working-directory artifacts or the MCP server.
+RUNTIME_ROOT="$APP_RESOURCES/HypeRuntimeSource"
+(
+  cd "$ROOT_DIR"
+  /usr/bin/find Sources/HypeCore Sources/CStackImport Vendor/AudioKit \
+    -type f ! -path '*/MCP/*' ! -path '*/.build/*' \
+    \( -name '*.swift' -o -name '*.h' -o -name '*.cpp' -o -name '*.c' -o -name '*.m' \
+       -o -name '*.mm' -o -name '*.modulemap' -o -name MeshyAnimationCatalog.json -o -name LICENSE \) \
+    -print0 | while IFS= read -r -d '' file; do
+    /bin/mkdir -p "$RUNTIME_ROOT/$(/usr/bin/dirname "$file")"
+    /bin/cp "$file" "$RUNTIME_ROOT/$file"
+  done
+)
+
 /bin/cat >"$INFO_PLIST" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

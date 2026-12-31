@@ -95,6 +95,7 @@ struct SimulatorRuntimeLauncherTests {
             document: document,
             platform: .iPhone,
             device: device,
+            orientation: .landscape,
             outputDirectory: output
         )
         let commands = await runner.recordedCommands()
@@ -106,9 +107,9 @@ struct SimulatorRuntimeLauncherTests {
         #expect(commands.allSatisfy { $0.executableURL.path != "/bin/sh" })
         #expect(commands.contains { $0.executableURL.path == "/usr/bin/xcrun" && $0.arguments.prefix(2) == ["xcodebuild", "-project"] })
         #expect(commands.contains { $0.arguments.prefix(3) == ["simctl", "boot", "PHONE-1"] })
-        #expect(commands.contains { $0.executableURL.path == "/usr/bin/open" && $0.arguments == ["-a", "Simulator", "--args", "-CurrentDeviceUDID", "PHONE-1"] })
+        #expect(commands.contains { $0.executableURL.path == "/usr/bin/open" && $0.arguments == ["-b", "com.apple.dt.Devices", "--args", "-CurrentDeviceUDID", "PHONE-1"] })
         #expect(commands.contains { $0.arguments.prefix(3) == ["simctl", "install", "PHONE-1"] })
-        #expect(commands.contains { $0.arguments == ["simctl", "launch", "PHONE-1", "com.hype.runtime.launch-test.iphone"] })
+        #expect(commands.contains { $0.arguments == ["simctl", "launch", "--terminate-running-process", "PHONE-1", "com.hype.runtime.launch-test.iphone", "-HypeSimulatorOrientation", "landscape"] })
     }
 
     @Test("launcher treats Simulator UI open as best effort")
@@ -146,9 +147,10 @@ struct SimulatorRuntimeLauncherTests {
         let commands = await runner.recordedCommands()
 
         #expect(result.manifest.platform == .iPhone)
-        #expect(commands.contains { $0.executableURL.path == "/usr/bin/open" })
+        #expect(!result.simulatorUIOpened)
+        #expect(commands.contains { $0.arguments.prefix(2) == ["-a", "Simulator"] })
         #expect(commands.contains { $0.arguments.prefix(3) == ["simctl", "install", "PHONE-1"] })
-        #expect(commands.contains { $0.arguments == ["simctl", "launch", "PHONE-1", "com.hype.runtime.launch-test.iphone"] })
+        #expect(commands.contains { $0.arguments == ["simctl", "launch", "--terminate-running-process", "PHONE-1", "com.hype.runtime.launch-test.iphone"] })
     }
 
     @Test(

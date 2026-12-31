@@ -2,7 +2,7 @@
 type: decisions
 title: Hype Decisions & Guardrails
 description: Durable product-behavior and build guardrails (persistence, scripting, AI tooling, providers, runtime) — mandatory for substantive changes.
-updated: 2026-11-28
+updated: 2026-12-30
 ---
 
 # decisions.md
@@ -20,7 +20,9 @@ document semantics.
 - Do not persist live AppKit, SpriteKit, SceneKit, AVFoundation, AudioKit, or network objects.
 - New stacks must ask for target platforms before normal authoring continues. The default selection is macOS, but iPhone, iPad, and tvOS are first-class selectable targets; iPad is not treated as just a large iPhone.
 - The object palette must show only creation controls that work across every selected target platform. Target availability must be derived from the shipped runtime adapter catalog, not from intent or aspirational support. If a target runtime lacks a safe implementation for a control, hide that control from the creation panel and fail export validation rather than letting the user build a non-deployable stack by accident.
-- Target-device emulation is an authoring view over the same document. Edits made while emulating are immediate normal document edits and autosave/undo should treat them like any other edit.
+- Device Preview is a read-only view of the active document. Edit returns to the authored canvas. Use the same safe-area projection and rendering order as standalone deployment. Preview must never execute handlers, load remote content or start media. Zoom, preview orientation and window size are session state.
+- New Stack uses the selected device’s safe content size. Existing stacks keep current dimensions unless the user explicitly chooses to resize. Apply the draft as one undoable edit. Mac-only creation uses Fixed. Preserve the stored policy when decoding.
+- Document version 3 adds Adaptive and the optional primary device profile ID. Migrate v2 targets on a temporary copy, retaining their existing platform defaults, dimensions and explicit policy. A missing policy in a v2 targets object means Fixed. See [SQLite storage](docs/SQLiteStackStorageDesign.md).
 - Target layout behavior must remain declarative. Use target profiles, `layoutPolicy`, explicit constraints, and `LayoutResolver`; do not persist live platform view state or bake casual drag snapping into durable responsive constraints.
 - AI-created card layouts must use target-aware HIG layout tools where possible. Prefer safe-area constraints, selected-target validation, and deterministic HIG arrangements over freehand coordinate sequences.
 - Deployed stacks are runtime-only. Standalone exported apps must not expose edit mode, object palettes, property inspectors, script editor windows, AI/debug panels, or authoring-only preferences unless a future explicit runtime-authoring product mode is designed.

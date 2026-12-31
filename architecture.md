@@ -2,7 +2,7 @@
 type: architecture
 title: Hype Architecture
 description: The product and runtime architecture — source of truth for subsystems, persistence, scripting, rendering, AI, and platform footprint.
-updated: 2026-11-28
+updated: 2026-12-30
 ---
 
 # Hype Architecture
@@ -358,7 +358,7 @@ Two arrows are worth highlighting:
 
 ```swift
 public struct HypeDocument: Codable, Sendable {
-    public static let currentDocumentVersion = 2
+    public static let currentDocumentVersion = 3
 
     public var documentVersion: Int
     public var stack: Stack
@@ -576,7 +576,11 @@ incremental migration hooks before decoding payload JSON, and returns a
 current-version `HypeDocument`. The source `.hype` package is not rewritten
 until the user saves it. Document version 2 is the big-bang Asset Repository
 rename: migration v1->v2 rewrites persisted `"spriteRepository"` JSON keys to
-`"assetRepository"` before model decoding.
+`"assetRepository"` before model decoding. Document version 3 adds
+`adaptive` and an optional `designProfileId` to stack deployment targets.
+The v2→v3 migration supplies `fixed` only when an existing targets object
+omitted its policy. Older documents keep the platform default, dimensions,
+coordinates and explicit constraints. SQLite schema numbering is independent.
 
 Interactive saves and undo now flow through
 `HypeDocumentMutationCoordinator` (`Sources/Hype/DocumentMutationCoordinator.swift`).
@@ -2441,15 +2445,25 @@ Target-aware layout begins with `HypeDeviceProfileCatalog`,
 logical target size, safe areas, and input model. The object panel filters
 creation controls using strict selected-target intersection: a control appears
 only when it is usable on every platform selected for the stack.
-`StackDeploymentTargets.layoutPolicy` controls target projection: `fixed`
-preserves absolute coordinates, `scaleToFit` uniformly scales and centers the
-authored card inside the target safe area, and `stretchToFill` scales each axis
-independently. `LayoutResolver` projects persisted part geometry and explicit
-constraints into a target profile without storing live platform views. The View
-menu's **Target Platforms…** command edits target/platform policy; **Emulate
-Target Device** constrains the canvas to a standard target profile. Edits made
-while emulating are ordinary document edits and are saved immediately through
-the same mutation path as non-emulated edits.
+The [device layout guide](docs/device-layout-parity.md) covers New Stack,
+View → Stack Settings and View → Preview Device. New cards start at the chosen
+device’s usable size. Existing cards keep their size until the author chooses
+a resize. Settings apply through one tracked binding assignment. The editor
+uses an AppKit scroll view with magnification over a fixed document size.
+Window resizing, navigation and previewing never persist projected frames.
+
+`StackDeploymentTargets.layoutPolicy` drives `LayoutResolver`. Fixed uses
+absolute coordinates. Fit uses the smaller axis scale and centers both axes.
+Stretch fills each axis independently. Adaptive positions parts according to
+the fraction of available travel on each axis, with platform hit-size minima
+where space permits. An edge-to-edge part spans that axis. Explicit constraints
+apply in points after projection. The safe origin is added once, after solving.
+
+`TargetCardSurface` draws the background, background parts, card paint and
+card parts in order. Static preview uses a stub provider, blocks hits and
+substitutes labels for live content. The generated app supplies event handlers.
+The preview viewport scales the completed surface. Its zoom, temporary device
+and rotation never enter the stack model.
 
 `AlignmentEngine` computes higher-affinity targets for edges, centers, canvas
 center, 20-point canvas margins, and typographic baselines for text-bearing
@@ -2478,11 +2492,12 @@ or embedded audio data. Webpage controls are intentionally excluded because
 their contract is live web content. Remote PDF/video/model URLs are not fetched
 implicitly during export; they remain explicit authoring references and fail
 deployment validation until the user imports or replaces them.
-Apple mobile/runtime packages for iPhone, iPad, and tvOS also generate
-`HypeRuntimeApp.xcodeproj`, copy the HypeCore runtime sources into a local
-`RuntimeShell/HypeSource` package, include launch-screen metadata so iOS uses
-the full device display, and write build/deploy helper scripts:
+Every export generates `RuntimeShell/HypeRuntimeApp.xcodeproj` and a local
+`RuntimeShell/HypeSource` package. Installed Hype bundles the required source
+under `HypeRuntimeSource`. The desktop editor can still use native controls
+such as SpriteKit that standalone export rejects when a runtime adapter is missing.
 
+- `RuntimeShell/build-macos.sh` builds a local standalone Mac application.
 - `RuntimeShell/build-ios-simulator.sh` builds an unsigned iOS Simulator app
   or tvOS Simulator app with `xcodebuild`, depending on the target manifest.
 - `RuntimeShell/build-ios-device.sh` builds a signed device app using
@@ -2506,8 +2521,10 @@ Authoring Hype also exposes View -> Test Stack in Simulator. That path uses
 simulator devices through `/usr/bin/xcrun simctl list devices available --json`,
 build the selected runtime package with the same `TargetRuntimePackageBuilder`,
 invoke `/usr/bin/xcrun xcodebuild` with a concrete `-destination id=<UDID>`,
-boot/open Simulator, install the generated `.app`, and launch the runtime bundle
-identifier. The launcher never routes stack names, paths, device UDIDs, or
+boot the simulator, open Device Hub or Simulator, install the generated app,
+and launch the runtime bundle identifier. The launcher prefers the preview
+model or primary design target. The iPhone shell requests the selected
+orientation. iPad follows the simulator’s own orientation. The launcher never routes stack names, paths, device UDIDs, or
 bundle IDs through `/bin/sh -c`; every external process uses an executable URL
 plus an argument array. The source stack is not mutated by simulator testing.
 `scripts/test_runtime_simulators.sh` runs the quick live smoke path and can run
@@ -2520,12 +2537,12 @@ SQLite stack through `HypeSQLiteStackStore`, forces runtime mode, keeps the
 current card in runtime state, and dispatches supported control events through
 `StackRuntime.dispatchAndWait` so HypeTalk changes and card navigation flow
 through the same interpreter and message hierarchy used by the authoring app.
-The generated shell uses live SwiftUI geometry plus the manifest profile id and
-`LayoutResolver` so the runtime view applies the same fixed / scale-to-fit /
-stretch-to-fill projection used by AI previews and deployment validation. For
-mobile runtimes, `scaleToFit` preserves the authored aspect ratio but anchors at
-the target safe-area origin instead of centering vertically; this avoids
-letterboxed blank space and keeps controls legible on tall iPhone screens.
+The generated shell starts `DeploymentLifecycle` on the same runtime actor
+used for control events. It dispatches stack, background and card opening
+messages, follows navigation and caps card redirections at 32. A root geometry
+reader reports usable dimensions. The shell restores the full viewport and
+offsets the shared surface by the negative safe origin. This keeps the
+projection identical to the preview for the same window and insets.
 The shell renders target-supported controls with native runtime adapters rather
 than placeholder labels. `TargetRuntimeAdapterCatalog` is the source of truth
 for standalone runtime control availability; `PartAvailabilityCatalog`, the

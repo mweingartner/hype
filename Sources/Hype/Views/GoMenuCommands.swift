@@ -107,125 +107,46 @@ struct ObjectsMenuCommands: Commands {
         focusedDocument?.wrappedValue.document.stack.id
     }
 
+    private func creationButton(_ title: String, tool: ToolName) -> some View {
+        let targets = focusedDocument?.wrappedValue.document.stack.deploymentTargets.selectedPlatforms ?? []
+        let type = ObjectToolCatalog.createdPartType(for: tool)
+        let compatible = type.map { PartAvailabilityCatalog.supports($0, across: targets) } ?? false
+        return Button(title) {
+            NotificationCenter.default.post(name: .selectTool, object: tool,
+                                            userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
+        }
+        .disabled(!canAuthorObjects || focusedDocument == nil || authoringCommands?.previewing == true || !compatible)
+    }
+
     var body: some Commands {
         CommandMenu("Objects") {
-            // Basic objects.
-            Group {
-                Button("Button") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.button,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Field") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.field,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Shape") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.shape,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Image") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.image,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Web Page") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.webpage,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Video") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.video,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Chart") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.chart,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-            }
-
+            creationButton("Button", tool: .button)
+            creationButton("Field", tool: .field)
+            creationButton("Shape", tool: .shape)
+            creationButton("Image", tool: .image)
+            creationButton("Web Page", tool: .webpage)
+            creationButton("Video", tool: .video)
+            creationButton("Chart", tool: .chart)
             Divider()
-
-            // Framework-backed controls (Phase 1 + 2 roadmap items).
-            Group {
-                Button("Calendar") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.calendar,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("PDF Viewer") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.pdf,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Map") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.map,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Color Well") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.colorWell,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Audio Recorder") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.audioRecorder,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Music Player") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.musicPlayer,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Piano Keyboard") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.pianoKeyboard,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Step Sequencer") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.stepSequencer,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Music Mixer") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.musicMixer,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("MusicKit Search") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.appleMusicBrowser,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("3D Scene") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.scene3D,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Sprite Area") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.spriteArea,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-            }
-
+            creationButton("Calendar", tool: .calendar)
+            creationButton("PDF Viewer", tool: .pdf)
+            creationButton("Map", tool: .map)
+            creationButton("Color Well", tool: .colorWell)
+            creationButton("Audio Recorder", tool: .audioRecorder)
+            creationButton("Music Player", tool: .musicPlayer)
+            creationButton("Piano Keyboard", tool: .pianoKeyboard)
+            creationButton("Step Sequencer", tool: .stepSequencer)
+            creationButton("Music Mixer", tool: .musicMixer)
+            creationButton("MusicKit Search", tool: .appleMusicBrowser)
+            creationButton("3D Scene", tool: .scene3D)
+            creationButton("Sprite Area", tool: .spriteArea)
             Divider()
-
-            // Form controls — share a controlValue backing.
-            // Toggle removed in dedup — create as button + .toggle
-            // style instead.
-            Group {
-                Button("Stepper") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.stepper,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Slider") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.slider,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Segmented Control") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.segmented,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Progress View") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.progressView,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Gauge") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.gauge,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-                Button("Divider") {
-                    NotificationCenter.default.post(name: .selectTool, object: ToolName.divider,
-                                                    userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
-                }.disabled(!canAuthorObjects || focusedDocument == nil)
-            }
+            creationButton("Stepper", tool: .stepper)
+            creationButton("Slider", tool: .slider)
+            creationButton("Segmented Control", tool: .segmented)
+            creationButton("Progress View", tool: .progressView)
+            creationButton("Gauge", tool: .gauge)
+            creationButton("Divider", tool: .divider)
         }
     }
 }
@@ -440,7 +361,7 @@ struct ViewMenuCommands: Commands {
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
-            Button("Target Platforms…") {
+            Button("Stack Settings…") {
                 NotificationCenter.default.post(name: .showTargetPlatforms, object: nil,
                                                 userInfo: MenuCommandScoping.userInfo(stackId: focusedStackId))
             }
@@ -461,24 +382,17 @@ struct ViewMenuCommands: Commands {
             .help("Build the current stack as a runtime-only app and launch it in Apple Simulator")
             .disabled(!canAuthorObjects || focusedDocument == nil)
 
-            Menu("Emulate Target Device") {
-                Button("Off") {
-                    NotificationCenter.default.post(name: .setTargetEmulation, object: nil,
-                                                    userInfo: mergedUserInfo(profileId: "",
-                                                                             stackId: focusedStackId))
-                }
-                Divider()
-                ForEach(HypeDeviceProfileCatalog.standardProfiles) { profile in
-                    Button(profile.displayName) {
+            Menu("Preview Device") {
+                if let targets = focusedDocument?.wrappedValue.document.stack.deploymentTargets {
+                    DevicePreviewMenu(targets: targets, selected: nil) { profile in
                         NotificationCenter.default.post(
-                            name: .setTargetEmulation,
-                            object: nil,
-                            userInfo: mergedUserInfo(profileId: profile.id,
-                                                     stackId: focusedStackId)
+                            name: .setTargetEmulation, object: nil,
+                            userInfo: mergedUserInfo(profileId: profile?.id ?? "", stackId: focusedStackId)
                         )
                     }
                 }
             }
+            .disabled(!canAuthorObjects || focusedDocument == nil)
 
             Button("Show AI Assistant") {
                 NotificationCenter.default.post(name: .toggleAI, object: nil,

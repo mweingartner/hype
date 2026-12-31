@@ -843,6 +843,8 @@ public typealias TargetRuntimePartMutationHandler = @Sendable (Part, String?) as
 public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
     public let part: Part
     public let geometry: PartResolvedGeometry?
+    private let textScale: Double
+    private let preview: Bool
     public let document: HypeDocument
     public let systemProvider: SystemProviderType
     public let onPartChanged: TargetRuntimePartMutationHandler
@@ -858,11 +860,15 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
         geometry: PartResolvedGeometry?,
         document: HypeDocument,
         systemProvider: SystemProviderType,
+        textScale: Double = 1,
+        preview: Bool = false,
         onPartChanged: @escaping TargetRuntimePartMutationHandler,
         onMouseUp: @escaping @Sendable (Part) async -> Void
     ) {
         self.part = part
         self.geometry = geometry
+        self.textScale = textScale
+        self.preview = preview
         self.document = document
         self.systemProvider = systemProvider
         self.onPartChanged = onPartChanged
@@ -870,22 +876,43 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
     }
 
     public var body: some View {
-        content
-            .frame(width: CGFloat(width), height: CGFloat(height))
-            .position(x: CGFloat(left + width / 2), y: CGFloat(top + height / 2))
+        Group {
+            if preview && needsRuntime {
+                ZStack {
+                    Color.secondary.opacity(0.12)
+                    Text("\(part.partType.rawValue) · Run to view").font(.caption).lineLimit(2)
+                }
+            } else {
+                content
+            }
+        }
+            .frame(width: max(0, width), height: max(0, height))
+            .clipped()
+            .contentShape(Rectangle())
+            .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
             .rotationEffect(.degrees(part.rotation))
+            .offset(x: left, y: top)
             .opacity(part.visible ? 1 : 0)
             .allowsHitTesting(part.visible && part.enabled)
-            .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
+    }
+
+    /// Suppressing hits alone would still instantiate web, media and map
+    /// views, which can load external data or begin playback on appearance.
+    private var needsRuntime: Bool {
+        switch part.partType {
+        case .webpage, .video, .pdf, .map, .scene3D, .musicPlayer, .musicMixer,
+             .pianoKeyboard, .stepSequencer, .appleMusicBrowser: true
+        default: false
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch part.partType {
         case .button, .toggle, .link, .menu:
-            TargetRuntimeButtonView(part: part, onPartChanged: onPartChanged, onMouseUp: onMouseUp)
+            TargetRuntimeButtonView(part: part, textScale: textScale, onPartChanged: onPartChanged, onMouseUp: onMouseUp)
         case .field, .searchField:
-            TargetRuntimeFieldView(part: part, onPartChanged: onPartChanged)
+            TargetRuntimeFieldView(part: part, textScale: textScale, onPartChanged: onPartChanged)
         case .shape:
             TargetRuntimeShapeView(part: part)
         case .webpage:
@@ -953,9 +980,13 @@ private struct TargetRuntimeUnsupportedView: View {
 
 private struct TargetRuntimeButtonView: View {
     let part: Part
+    let textScale: Double
     let onPartChanged: TargetRuntimePartMutationHandler
     let onMouseUp: @Sendable (Part) async -> Void
     @Environment(\.openURL) private var openURL
+    #if os(tvOS)
+    @FocusState private var focused: Bool
+    #endif
 
     private var label: String {
         let value = part.showName ? part.name : part.textContent
@@ -1029,7 +1060,7 @@ private struct TargetRuntimeButtonView: View {
             HStack(spacing: 8) {
                 indicatorMark(shape: shape)
                 Text(label)
-                    .font(.system(size: max(8, part.textSize)))
+                    .font(.system(size: max(8, part.textSize * textScale)))
                     .foregroundStyle(textColor)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -1072,14 +1103,32 @@ private struct TargetRuntimeButtonView: View {
     }
 
     private func styledButton(kind: TargetRuntimeButtonRenderKind) -> some View {
-        Button(label) { dispatchMouseUp(part) }
-            .buttonStyle(.plain)
-            .font(.system(size: max(8, part.textSize), weight: kind == .prominentDefault ? .semibold : .regular))
-            .foregroundStyle(buttonForeground(kind: kind))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, kind == .transparent ? 0 : 8)
-            .background(buttonBackground(kind: kind))
-            .shadow(color: kind == .shadow ? .black.opacity(0.28) : .clear, radius: 3, x: 2, y: 2)
+        Button {
+            dispatchMouseUp(part)
+        } label: {
+            Text(label)
+                .font(.system(size: max(8, part.textSize * textScale), weight: kind == .prominentDefault ? .semibold : .regular))
+                .foregroundStyle(buttonForeground(kind: kind))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, kind == .transparent ? 0 : 8 * textScale)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(buttonBackground(kind: kind))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #if os(tvOS)
+        .focused($focused)
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.white, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+        .shadow(color: kind == .shadow ? .black.opacity(0.28) : .clear, radius: 3, x: 2, y: 2)
     }
 
     @ViewBuilder
@@ -1125,7 +1174,7 @@ private struct TargetRuntimeButtonView: View {
     }
 
     private var accentColor: Color {
-        Color.accentColor
+        Color(red: 0.0, green: 0.36, blue: 0.82)
     }
 
     private var textColor: Color {
@@ -1161,6 +1210,7 @@ private struct TargetRuntimeButtonView: View {
 
 private struct TargetRuntimeFieldView: View {
     let part: Part
+    let textScale: Double
     let onPartChanged: TargetRuntimePartMutationHandler
 
     var body: some View {
@@ -1198,7 +1248,7 @@ private struct TargetRuntimeFieldView: View {
             }
             #endif
         }
-        .font(.system(size: max(8, part.textSize)))
+        .font(.system(size: max(8, part.textSize * textScale)))
         .foregroundStyle(part.fontColor.isEmpty ? Color.primary : Color(hex: part.fontColor))
         .background(fieldBackground)
     }
@@ -2600,7 +2650,7 @@ private let targetRuntimeMonthFormatter: DateFormatter = {
 private var targetRuntimeCalendarChromeColor: Color {
     #if os(macOS)
     Color(nsColor: .controlBackgroundColor).opacity(0.72)
-    #elseif canImport(UIKit)
+    #elseif canImport(UIKit) && !os(tvOS)
     Color(uiColor: .secondarySystemBackground).opacity(0.72)
     #else
     Color.gray.opacity(0.12)
@@ -2610,7 +2660,7 @@ private var targetRuntimeCalendarChromeColor: Color {
 private var targetRuntimeCalendarPanelColor: Color {
     #if os(macOS)
     Color(nsColor: .textBackgroundColor).opacity(0.82)
-    #elseif canImport(UIKit)
+    #elseif canImport(UIKit) && !os(tvOS)
     Color(uiColor: .systemBackground).opacity(0.82)
     #else
     Color.white.opacity(0.82)

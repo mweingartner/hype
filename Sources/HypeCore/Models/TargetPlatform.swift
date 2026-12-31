@@ -83,6 +83,8 @@ public enum TargetLayoutPolicy: String, Codable, CaseIterable, Sendable, Hashabl
     case scaleToFit
     /// Scale X and Y independently so the authored card fills the target safe area.
     case stretchToFill
+    /// Preserve control sizes and relative positions, then honor explicit pins.
+    case adaptive
 
     public static func parse(_ raw: String) -> TargetLayoutPolicy? {
         let normalized = raw
@@ -92,6 +94,8 @@ public enum TargetLayoutPolicy: String, Codable, CaseIterable, Sendable, Hashabl
             .replacingOccurrences(of: "_", with: "")
             .replacingOccurrences(of: " ", with: "")
         switch normalized {
+        case "adaptive", "adapt":
+            return .adaptive
         case "fixed", "absolute":
             return .fixed
         case "scaletofit", "fit", "uniform":
@@ -152,358 +156,82 @@ public struct HypeDeviceProfile: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public extension HypeDeviceProfile {
+    /// Standalone Mac windows start at the authored size. The catalog's
+    /// 800 × 600 default is only a starting point for new documents.
+    func sizedForCanvas(_ stack: Stack) -> Self {
+        guard platform == .macOS else { return self }
+        var result = self
+        result.width = max(1, stack.width)
+        result.height = max(1, stack.height)
+        result.displayName = "Mac"
+        return result
+    }
+
+    var deviceName: String {
+        displayName.replacingOccurrences(of: " Landscape", with: "").replacingOccurrences(of: " Portrait", with: "")
+    }
+
+    var rotated: Self? {
+        guard inputModel == .touch else { return nil }
+        let suffix = orientation == .portrait ? "-landscape" : "-portrait"
+        return HypeDeviceProfileCatalog.profile(id: String(id.dropLast(orientation.rawValue.count + 1)) + suffix)
+    }
+
+    var usableWidth: Int { max(1, width - Int((safeArea.left + safeArea.right).rounded())) }
+    var usableHeight: Int { max(1, height - Int((safeArea.top + safeArea.bottom).rounded())) }
+}
+
 public enum HypeDeviceProfileCatalog {
-    public static let standardProfiles: [HypeDeviceProfile] = [
-        HypeDeviceProfile(
-            id: "macos-default",
-            platform: .macOS,
-            displayName: "macOS Default Card",
-            width: 800,
-            height: 600,
-            orientation: .resizable,
-            inputModel: .pointerKeyboard
-        ),
-        HypeDeviceProfile(
-            id: "iphone-portrait",
-            platform: .iPhone,
-            displayName: "iPhone Portrait",
-            width: 393,
-            height: 852,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-landscape",
-            platform: .iPhone,
-            displayName: "iPhone Landscape",
-            width: 852,
-            height: 393,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "ipad-portrait",
-            platform: .iPad,
-            displayName: "iPad Portrait",
-            width: 820,
-            height: 1180,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-landscape",
-            platform: .iPad,
-            displayName: "iPad Landscape",
-            width: 1180,
-            height: 820,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-pro-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 17 Pro Portrait",
-            width: 402,
-            height: 874,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-pro-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 17 Pro Landscape",
-            width: 874,
-            height: 402,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-pro-max-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 17 Pro Max Portrait",
-            width: 440,
-            height: 956,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-pro-max-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 17 Pro Max Landscape",
-            width: 956,
-            height: 440,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-air-portrait",
-            platform: .iPhone,
-            displayName: "iPhone Air Portrait",
-            width: 420,
-            height: 912,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-air-landscape",
-            platform: .iPhone,
-            displayName: "iPhone Air Landscape",
-            width: 912,
-            height: 420,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 17 Portrait",
-            width: 402,
-            height: 874,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 17 Landscape",
-            width: 874,
-            height: 402,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17e-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 17e Portrait",
-            width: 390,
-            height: 844,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 47, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-17e-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 17e Landscape",
-            width: 844,
-            height: 390,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 47, bottom: 21, right: 47),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-16-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 16 Portrait",
-            width: 393,
-            height: 852,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-16-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 16 Landscape",
-            width: 852,
-            height: 393,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-16-plus-portrait",
-            platform: .iPhone,
-            displayName: "iPhone 16 Plus Portrait",
-            width: 430,
-            height: 932,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 59, left: 0, bottom: 34, right: 0),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "iphone-16-plus-landscape",
-            platform: .iPhone,
-            displayName: "iPhone 16 Plus Landscape",
-            width: 932,
-            height: 430,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 0, left: 59, bottom: 21, right: 59),
-            scale: 3
-        ),
-        HypeDeviceProfile(
-            id: "ipad-pro-13-m5-portrait",
-            platform: .iPad,
-            displayName: "iPad Pro 13-inch (M5) Portrait",
-            width: 1032,
-            height: 1376,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-pro-13-m5-landscape",
-            platform: .iPad,
-            displayName: "iPad Pro 13-inch (M5) Landscape",
-            width: 1376,
-            height: 1032,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-pro-11-m5-portrait",
-            platform: .iPad,
-            displayName: "iPad Pro 11-inch (M5) Portrait",
-            width: 834,
-            height: 1210,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-pro-11-m5-landscape",
-            platform: .iPad,
-            displayName: "iPad Pro 11-inch (M5) Landscape",
-            width: 1210,
-            height: 834,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-air-13-m4-portrait",
-            platform: .iPad,
-            displayName: "iPad Air 13-inch (M4) Portrait",
-            width: 1024,
-            height: 1366,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-air-13-m4-landscape",
-            platform: .iPad,
-            displayName: "iPad Air 13-inch (M4) Landscape",
-            width: 1366,
-            height: 1024,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-air-11-m4-portrait",
-            platform: .iPad,
-            displayName: "iPad Air 11-inch (M4) Portrait",
-            width: 820,
-            height: 1180,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-air-11-m4-landscape",
-            platform: .iPad,
-            displayName: "iPad Air 11-inch (M4) Landscape",
-            width: 1180,
-            height: 820,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-a16-portrait",
-            platform: .iPad,
-            displayName: "iPad (A16) Portrait",
-            width: 820,
-            height: 1180,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-a16-landscape",
-            platform: .iPad,
-            displayName: "iPad (A16) Landscape",
-            width: 1180,
-            height: 820,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-mini-a17-pro-portrait",
-            platform: .iPad,
-            displayName: "iPad mini (A17 Pro) Portrait",
-            width: 744,
-            height: 1133,
-            orientation: .portrait,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "ipad-mini-a17-pro-landscape",
-            platform: .iPad,
-            displayName: "iPad mini (A17 Pro) Landscape",
-            width: 1133,
-            height: 744,
-            orientation: .landscape,
-            inputModel: .touch,
-            safeArea: HypeSafeAreaInsets(top: 24, left: 0, bottom: 20, right: 0),
-            scale: 2
-        ),
-        HypeDeviceProfile(
-            id: "tvos-1080p",
-            platform: .tvOS,
-            displayName: "tvOS 1080p",
-            width: 1920,
-            height: 1080,
-            orientation: .landscape,
-            inputModel: .focusRemote,
-            safeArea: HypeSafeAreaInsets(top: 60, left: 90, bottom: 60, right: 90)
-        ),
-    ]
+    // Logical points from CoreSimulator. Insets are for full-screen windows
+    // with system bars visible. Runtime windows always supply their live bounds.
+    public static let standardProfiles: [HypeDeviceProfile] = {
+        var profiles = [
+            HypeDeviceProfile(id: "macos-default", platform: .macOS, displayName: "macOS Default Card",
+                              width: 800, height: 600, orientation: .resizable, inputModel: .pointerKeyboard)
+        ]
+        func mobile(_ id: String, _ name: String, _ width: Int, _ height: Int, top: Double = 32,
+                    portrait: HypeSafeAreaInsets? = nil, landscape: HypeSafeAreaInsets? = nil) {
+            let phone = id.hasPrefix("iphone")
+            let tall = portrait ?? HypeSafeAreaInsets(top: top, bottom: phone ? 34 : 20)
+            let wide = landscape ?? (phone ? HypeSafeAreaInsets(left: top, bottom: 20, right: top) : tall)
+            for rotated in [false, true] {
+                profiles.append(HypeDeviceProfile(
+                    id: id + (rotated ? "-landscape" : "-portrait"), platform: phone ? .iPhone : .iPad,
+                    displayName: name + (rotated ? " Landscape" : " Portrait"),
+                    width: rotated ? height : width, height: rotated ? width : height,
+                    orientation: rotated ? .landscape : .portrait, inputModel: .touch,
+                    safeArea: rotated ? wide : tall, scale: phone ? 3 : 2
+                ))
+            }
+        }
+        mobile("iphone", "iPhone", 393, 852, top: 59)
+        mobile("ipad", "iPad", 820, 1180)
+        mobile("iphone-18-pro", "iPhone 18 Pro", 402, 874, top: 62)
+        mobile("iphone-18-pro-max", "iPhone 18 Pro Max", 440, 956, top: 62)
+        mobile("iphone-duo", "iPhone Duo", 466, 678, portrait: .init(bottom: 34, right: 84),
+               landscape: .init(left: 84, bottom: 34))
+        mobile("iphone-17-pro", "iPhone 17 Pro", 402, 874, top: 62)
+        mobile("iphone-17-pro-max", "iPhone 17 Pro Max", 440, 956, top: 62)
+        mobile("iphone-air", "iPhone Air", 420, 912, top: 68)
+        mobile("iphone-17", "iPhone 17", 402, 874, top: 62)
+        mobile("iphone-17e", "iPhone 17e", 390, 844, top: 47)
+        mobile("iphone-16", "iPhone 16", 393, 852, top: 59)
+        mobile("iphone-16-plus", "iPhone 16 Plus", 430, 932, top: 59)
+        mobile("ipad-pro-13-m5", "iPad Pro 13-inch (M5)", 1032, 1376)
+        mobile("ipad-pro-11-m5", "iPad Pro 11-inch (M5)", 834, 1210)
+        mobile("ipad-air-13-m4", "iPad Air 13-inch (M4)", 1024, 1366)
+        mobile("ipad-air-11-m4", "iPad Air 11-inch (M4)", 820, 1180)
+        mobile("ipad-a16", "iPad (A16)", 820, 1180)
+        mobile("ipad-mini-a20-pro", "iPad mini (A20 Pro)", 756, 1158)
+        mobile("ipad-mini-a17-pro", "iPad mini (A17 Pro)", 744, 1133)
+        profiles.append(HypeDeviceProfile(
+            id: "tvos-1080p", platform: .tvOS, displayName: "tvOS 1080p",
+            width: 1920, height: 1080, orientation: .landscape, inputModel: .focusRemote,
+            safeArea: .init(top: 60, left: 80, bottom: 60, right: 80)
+        ))
+        return profiles
+    }()
 
     public static func profile(id: String) -> HypeDeviceProfile? {
         standardProfiles.first { $0.id == id }
@@ -522,6 +250,7 @@ public enum HypeDeviceProfileCatalog {
 public struct StackDeploymentTargets: Codable, Sendable, Equatable {
     public var selectedPlatforms: [HypeTargetPlatform]
     public var primaryPlatform: HypeTargetPlatform
+    public var designProfileId: String?
     public var selectionPromptAcknowledged: Bool
     public var supportedOrientations: [HypeTargetOrientation]
     /// The active layout policy for this deployment target set.
@@ -535,12 +264,14 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
     public init(
         selectedPlatforms: [HypeTargetPlatform] = [.macOS],
         primaryPlatform: HypeTargetPlatform = .macOS,
+        designProfileId: String? = nil,
         selectionPromptAcknowledged: Bool = false,
         supportedOrientations: [HypeTargetOrientation] = [.resizable],
         layoutPolicy: TargetLayoutPolicy = .fixed
     ) {
         self.selectedPlatforms = Self.normalized(selectedPlatforms)
         self.primaryPlatform = self.selectedPlatforms.contains(primaryPlatform) ? primaryPlatform : self.selectedPlatforms[0]
+        self.designProfileId = designProfileId
         self.selectionPromptAcknowledged = selectionPromptAcknowledged
         self.supportedOrientations = supportedOrientations.isEmpty ? [.resizable] : supportedOrientations
         self.layoutPolicy = layoutPolicy
@@ -549,6 +280,7 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case selectedPlatforms
         case primaryPlatform
+        case designProfileId
         case selectionPromptAcknowledged
         case supportedOrientations
         case layoutPolicy
@@ -558,6 +290,7 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         selectedPlatforms = try c.decodeIfPresent([HypeTargetPlatform].self, forKey: .selectedPlatforms) ?? [.macOS]
         primaryPlatform = try c.decodeIfPresent(HypeTargetPlatform.self, forKey: .primaryPlatform) ?? .macOS
+        designProfileId = try c.decodeIfPresent(String.self, forKey: .designProfileId)
         selectionPromptAcknowledged = try c.decodeIfPresent(Bool.self, forKey: .selectionPromptAcknowledged) ?? false
         supportedOrientations = try c.decodeIfPresent([HypeTargetOrientation].self, forKey: .supportedOrientations) ?? [.resizable]
         layoutPolicy = try c.decodeIfPresent(TargetLayoutPolicy.self, forKey: .layoutPolicy) ?? .fixed
@@ -581,7 +314,9 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
     }
 
     public var primaryProfile: HypeDeviceProfile {
-        HypeDeviceProfileCatalog.defaultProfile(for: primaryPlatform)
+        if let designProfileId, let profile = HypeDeviceProfileCatalog.profile(id: designProfileId),
+           profile.platform == primaryPlatform { return profile }
+        return HypeDeviceProfileCatalog.defaultProfile(for: primaryPlatform)
     }
 
     public var selectedProfiles: [HypeDeviceProfile] {
@@ -593,6 +328,7 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
         if !selectedPlatforms.contains(primaryPlatform) {
             primaryPlatform = selectedPlatforms[0]
         }
+        if let designProfileId, primaryProfile.id != designProfileId { self.designProfileId = nil }
         if supportedOrientations.isEmpty {
             supportedOrientations = [.resizable]
         }
@@ -640,6 +376,17 @@ public struct StackDeploymentTargets: Codable, Sendable, Equatable {
             return .scaleToFit
         }
         return clamped
+    }
+}
+
+public extension Stack {
+    /// Default device used when no live window or explicit preview overrides it.
+    func deploymentProfile(for platform: HypeTargetPlatform) -> HypeDeviceProfile {
+        var targets = deploymentTargets
+        targets.normalize()
+        let profile = platform == targets.primaryPlatform
+            ? targets.primaryProfile : HypeDeviceProfileCatalog.defaultProfile(for: platform)
+        return profile.sizedForCanvas(self)
     }
 }
 
