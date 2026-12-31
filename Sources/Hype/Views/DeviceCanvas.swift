@@ -110,7 +110,9 @@ struct LayoutIssueButton: View {
             .popover(isPresented: $showing) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Layout issues").font(.headline)
-                    Text("Adjust the parts in Edit or try Adaptive in Stack Settings. Check each orientation before shipping.")
+                    Text(document.stack.deploymentTargets.layoutPolicy == .adaptive
+                         ? "Review the affected parts in Edit. Check the result in each orientation."
+                         : "Adjust the parts in Edit or try Adaptive in Stack Settings. Check each orientation before shipping.")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {

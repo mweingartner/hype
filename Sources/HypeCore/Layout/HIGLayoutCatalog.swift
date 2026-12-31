@@ -478,12 +478,23 @@ public enum HIGLayoutCatalog {
             }
         }
 
-        let interactiveParts = parts.filter { isInteractive($0.partType) }
-        for i in 0..<interactiveParts.count {
-            for j in (i + 1)..<interactiveParts.count {
-                let a = interactiveParts[i]
-                let b = interactiveParts[j]
-                guard let ag = resolution.geometries[a.id], let bg = resolution.geometries[b.id] else { continue }
+        let adaptive = resolution.layoutPolicy == .adaptive
+        let visible = parts.filter { $0.visible && (adaptive || isInteractive($0.partType)) }
+        for (i, a) in visible.enumerated() {
+            for b in visible.dropFirst(i + 1) {
+                let first = isInteractive(a.partType), second = isInteractive(b.partType)
+                guard first || second, let ag = resolution.geometries[a.id],
+                      let bg = resolution.geometries[b.id] else { continue }
+                if adaptive && AdaptiveSpacing.newOverlap(a, b, ag, bg) {
+                    let names = [a, b].map { $0.name.isEmpty ? $0.partType.rawValue : $0.name }
+                    issues.append(HIGLayoutIssue(
+                        severity: .warning, profileId: profile.id,
+                        partName: names.joined(separator: " / "), partType: first ? a.partType : b.partType,
+                        message: "These parts still overlap in Adaptive. Check their pins or make more room in Edit."
+                    ))
+                    continue
+                }
+                guard first && second else { continue }
                 let distance = rectDistance(ag, bg)
                 if distance < metrics.defaultSpacing - 0.5 {
                     issues.append(HIGLayoutIssue(

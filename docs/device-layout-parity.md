@@ -2,7 +2,7 @@
 type: guide
 title: Designing a stack for multiple devices
 description: Choose a design size, compare layouts and test the same card in Device Hub or Simulator.
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # Designing a stack for multiple devices
@@ -28,9 +28,11 @@ Preview shows the current card without running handlers, playing media or loadin
 | Fixed | Keep the authored positions and sizes from the top left. | Content clipped on smaller screens |
 | Fit | Scale both axes by the same amount and center the card. | Smaller text and touch targets, blank margins |
 | Stretch | Scale width and height independently. | Circles becoming ovals and artwork changing proportions |
-| Adaptive | Preserve sizes where possible, enforce minimum interaction sizes when space permits and move parts according to their relative positions. | Nearby controls overlapping on narrow screens |
+| Adaptive | Use available space to separate controls. Narrow them or wrap a crowded row when needed. | Long labels, tight spacing and conflicting pins |
 
-Adaptive keeps a centered part centered and a part touching an edge on that edge. Full-width or full-height parts span the corresponding axis. Explicit constraints apply last in points. A button pinned 20 points from the right and 16 from the bottom keeps those margins under all four policies. Opposing pins can override a control’s size.
+Adaptive starts with the relative position of each part. It leaves a clear layout alone. When a control would cover a previously separate part, Adaptive uses free space along the row or column first. It can reduce gaps and share a size reduction among flexible controls down to the platform’s minimum tap size. A regular row of equal buttons can wrap to another line. Rotate back to restore the original layout.
+
+A button pinned 20 points from the right and 16 from the bottom keeps those margins under all four policies. Opposing pins can override a control’s size. If the pins or minimum sizes leave too little space, click the warning triangle to see which parts still overlap. Adjust a pin or move the parts in Edit. Adaptive skips hidden parts and treats objects that already overlap in the design as intentional layers.
 
 The zoom menu changes only the editor view. **Fit** in that menu shrinks a large canvas to the available space. **100%** gives one canvas point per window point and scrolls as needed. **Fit** in Stack Settings changes the exported layout.
 
@@ -60,4 +62,12 @@ Here is an 800 × 600 card on an iPhone 17. The orange stripe belongs to the bac
 | Stretch | ![Stretch preview](images/device-layout/stretch-preview.png) | ![Stretch in Simulator](images/device-layout/stretch-simulator.png) |
 | Adaptive | ![Adaptive preview](images/device-layout/adaptive-preview.png) | ![Adaptive in Simulator](images/device-layout/adaptive-simulator.png) |
 
-In Fixed the stripe clips at the right safe edge. Fit preserves the square but makes both buttons smaller. Stretch flattens the square. Adaptive keeps the buttons large, so **Ready** overlaps the square by 4 pt in this short window. Both views show that overlap. Move the button or pin it below the artwork if it needs a gap. Layout warnings check spacing between interactive controls. Check decorative layers visually.
+In Fixed the stripe clips at the right safe edge. Fit preserves the square but makes both buttons smaller. Stretch flattens the square. Adaptive keeps **Ready** at 220 × 60 pt with a 12 pt gap below the square. The stripe still passes behind the square and **Save changes** keeps its two margins.
+
+## Try a crowded toolbar
+
+On this iPhone 17, **Back**, **Pause** and **Next** share the available width. The ten numbered buttons wrap into two rows of five. Each numbered button stays 64 × 50 pt. The **Save** button keeps its corner pins.
+
+| Hype preview | Simulator |
+| --- | --- |
+| ![Adaptive toolbar preview](images/device-layout/actions-preview.png) | ![Adaptive toolbar in Simulator](images/device-layout/actions-simulator.png) |

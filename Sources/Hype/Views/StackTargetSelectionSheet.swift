@@ -36,7 +36,7 @@ extension TargetLayoutPolicy {
         case .fixed: "Keep positions and sizes. Parts outside the safe area are clipped."
         case .scaleToFit: "Scale everything evenly. Extra space stays blank and buttons can get smaller."
         case .stretchToFill: "Fill the safe area. Shapes can become wider or taller."
-        case .adaptive: "Keep control sizes where possible and move them with the edges. Check for overlaps on smaller screens."
+        case .adaptive: "Keep controls apart as space changes. Preserve pins and intentional overlaps."
         }
     }
 }

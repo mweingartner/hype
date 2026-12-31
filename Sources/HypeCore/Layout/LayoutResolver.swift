@@ -138,8 +138,8 @@ public struct LayoutResolver: Sendable {
         var geometries: [UUID: PartResolvedGeometry] = [:]
         for part in projectedParts {
             let updated = updates[part.id]
-            let left = (updated?.left ?? part.left) + safeLeft
-            let top = (updated?.top ?? part.top) + safeTop
+            let left = updated?.left ?? part.left
+            let top = updated?.top ?? part.top
             geometries[part.id] = PartResolvedGeometry(
                 partId: part.id,
                 left: left,
@@ -147,6 +147,15 @@ public struct LayoutResolver: Sendable {
                 width: updated?.width ?? part.width,
                 height: updated?.height ?? part.height
             )
+        }
+
+        if policy == .adaptive {
+            AdaptiveSpacing.repair(parts: parts, constraints: constraints, metrics: metrics,
+                                   size: CGSize(width: safeWidth, height: safeHeight), frames: &geometries)
+        }
+        for id in geometries.keys {
+            geometries[id]?.left += safeLeft
+            geometries[id]?.top += safeTop
         }
 
         return LayoutResolution(

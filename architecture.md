@@ -2,7 +2,7 @@
 type: architecture
 title: Hype Architecture
 description: The product and runtime architecture — source of truth for subsystems, persistence, scripting, rendering, AI, and platform footprint.
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # Hype Architecture
@@ -2456,8 +2456,22 @@ Window resizing, navigation and previewing never persist projected frames.
 absolute coordinates. Fit uses the smaller axis scale and centers both axes.
 Stretch fills each axis independently. Adaptive positions parts according to
 the fraction of available travel on each axis, with platform hit-size minima
-where space permits. An edge-to-edge part spans that axis. Explicit constraints
-apply in points after projection. The safe origin is added once, after solving.
+where space permits. An edge-to-edge part initially spans that axis. Explicit
+constraints apply in points after projection. Adaptive then runs
+`AdaptiveSpacing` on the visible solved frames before adding the safe origin.
+All other policies skip this pass.
+
+A collision requires a visible control and a second visible part that were
+separate in the source. Intentionally layered pairs are exempt. The pass
+derives row and column order from authored coordinates. Within each affected
+set it reserves space backwards, then places parts forwards. It uses slack
+before sharing size reductions above platform minima. Equal, unpinned controls
+in a complete grid can wrap if the original row or column count cannot fit.
+One canvas pin allows resizing about that edge or center. Opposing pins and
+part links hold the solved axis fixed. The pass bounds its graph storage and
+attempts at separation. HIG validation names remaining collisions, including
+artwork against controls. No projected coordinates, group changes or new
+constraints enter the document.
 
 `TargetCardSurface` draws the background, background parts, card paint and
 card parts in order. Static preview uses a stub provider, blocks hits and

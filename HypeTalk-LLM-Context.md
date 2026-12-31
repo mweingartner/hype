@@ -2,7 +2,7 @@
 type: reference
 title: HypeTalk LLM Context
 description: HypeTalk language reference distilled for LLM context — syntax, commands, control flow, chunks, and Hype extensions.
-updated: 2026-12-30
+updated: 2026-12-31
 ---
 
 # HypeTalk Language Reference — LLM Context Prompt
@@ -442,7 +442,7 @@ compatible with the stack's selected targets; do not assume macOS-only controls
 are available for iPhone, iPad, or tvOS stacks.
 
 Target layout is controlled by the stack `layoutPolicy` property: `fixed`,
-`scaleToFit`, `stretchToFill`, or `adaptive`. Adaptive keeps control sizes and repositions them inside the safe area before resolving explicit constraints. Use `list_target_profiles`,
+`scaleToFit`, `stretchToFill`, or `adaptive`. Adaptive projects controls into the safe area and honors explicit constraints. It uses available space, resizing and wrapping to prevent new overlaps. Inspect layout warnings for conflicting pins. Use `list_target_profiles`,
 `get_part_target_availability`, `preview_layout_profile`, and
 `plan_stack_deployment` before making target-sensitive layout or deployment
 changes. Treat `plan_stack_deployment` `deployable=false` output as a blocker:
