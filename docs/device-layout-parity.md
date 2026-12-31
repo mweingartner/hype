@@ -65,7 +65,15 @@ Hype looks for visible shapes in the same layer and group, including shapes with
 
 A wide, read-only paragraph can use extra height on a tall phone. If wrapped text still overflows, Preview shows the start. Run the stack and swipe inside the field to read the rest. An editable multiline field shows its resting text in Preview. Secure values stay masked. A piano keyboard shows its keys silently, while a map keeps a placeholder until you run the stack.
 
-Check for unsupported parts before exporting. A sprite area can appear in Preview, but its presence blocks standalone export. For a layout check, use a copy and replace the sprite area with a read-only field of the same size. Keep the original for animation and interaction in Hype.
+## Preview and run a sprite area
+
+Keep the sprite area on the card for iPhone and iPad. Preview draws the active scene's saved nodes and embedded textures. With **Aspect Fit**, a wide scene stays centered inside a tall area. Its background fills the margins. A transparent area lets the card show through.
+
+1. Select the phone or tablet under **Preview Device**. Check the saved frame, rotate and check the area again. A shape at the edge can be clipped by the scene itself.
+2. Choose **Test Stack in Simulator** to run the scene. A load handler can add or move sprites before you see the first frame. A frame handler can keep moving them. Preview leaves these handlers, actions and media idle.
+3. Tap a sprite and rotate the running device. The scene keeps its state. Touch locations use scene coordinates measured from the top left.
+
+To compare a moving scene at rest, use a disposable copy with its scene script and actions disabled. Keep the original for playback. Standalone Mac and Apple TV export still flag sprite areas as unsupported.
 
 ## Compare the same card in landscape
 

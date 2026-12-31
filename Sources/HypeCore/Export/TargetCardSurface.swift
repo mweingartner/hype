@@ -10,10 +10,12 @@ public struct TargetCardSurface<Provider: SystemProvider>: View {
     private let provider: Provider
     private let preview: Bool
     private let onPartChanged: TargetRuntimePartMutationHandler
+    private let onSpriteEvent: TargetSpriteEventHandler?
     private let onMouseUp: @Sendable (Part) async -> Void
 
     public init(document: HypeDocument, cardId: UUID, profile: HypeDeviceProfile,
                 systemProvider: Provider, onPartChanged: @escaping TargetRuntimePartMutationHandler,
+                onSpriteEvent: TargetSpriteEventHandler? = nil,
                 onMouseUp: @escaping @Sendable (Part) async -> Void) {
         self.document = document
         self.cardId = cardId
@@ -21,6 +23,7 @@ public struct TargetCardSurface<Provider: SystemProvider>: View {
         provider = systemProvider
         preview = false
         self.onPartChanged = onPartChanged
+        self.onSpriteEvent = onSpriteEvent
         self.onMouseUp = onMouseUp
     }
 
@@ -31,6 +34,7 @@ public struct TargetCardSurface<Provider: SystemProvider>: View {
         provider = StubSystemProvider()
         preview = true
         onPartChanged = { _, _ in }
+        onSpriteEvent = nil
         onMouseUp = { _ in }
     }
 
@@ -61,6 +65,7 @@ public struct TargetCardSurface<Provider: SystemProvider>: View {
         // The default runtime paper is white, including on a dark Mac.
         // Keep unstyled text legible on it while preserving custom themes.
         .environment(\.colorScheme, surfaceAppearance)
+        .environment(\.spriteSurface, SpriteSurface(cardId: cardId, scale: profile.scale, dispatch: onSpriteEvent))
         .accessibilityElement(children: .contain)
         .allowsHitTesting(!preview)
     }

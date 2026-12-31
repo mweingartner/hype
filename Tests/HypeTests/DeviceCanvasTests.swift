@@ -47,6 +47,40 @@ struct DeviceCanvasTests {
         }
     }
 
+    @Test func spritePreviewFitsTheAuthoredSceneAndKeepsTheBackground() throws {
+        _ = NSApplication.shared
+        var document = HypeDocument.newDocument()
+        let card = document.cards[0].id
+        document.stack.deploymentTargets.layoutPolicy = .adaptive
+        // A wide scene in a tall frame. Its blue sprite sits off center so
+        // the test detects stretching, vertical flips and a missing scene.
+        let sprite = HypeNodeSpec(position: PointSpec(x: 50, y: 25), size: SizeSpec(width: 18, height: 18))
+        let scene = SceneSpec(size: SizeSpec(width: 200, height: 100), backgroundColor: "#FF0000", nodes: [sprite])
+        var area = Part(partType: .spriteArea, cardId: card, left: 50, top: 60, width: 200, height: 260)
+        area.setSpriteAreaSpec(SpriteAreaSpec(scene: scene, fallbackSize: scene.size))
+        for name in ["iphone-17-portrait", "iphone-17-landscape", "ipad-pro-11-m5-portrait", "ipad-pro-11-m5-landscape"] {
+            let profile = try #require(HypeDeviceProfileCatalog.profile(id: name))
+            for transparent in [false, true] {
+                area.transparentBackground = transparent
+                document.parts = [area]
+                let layout = LayoutResolver().resolve(document: document, profile: profile, cardId: card)
+                let g = try #require(layout.geometries[area.id])
+                let view = TargetPreviewCanvasView(document: document, cardId: card, profile: profile)
+                let bitmap = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: view).cgImage))
+                let scale = min(g.width / 200, g.height / 100)
+                let x = Int(g.left + g.width / 2 - 50 * scale)
+                let y = Int(g.top + g.height / 2 - 25 * scale)
+                let node = try #require(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
+                #expect(node.blueComponent > 0.8 && node.redComponent < 0.5)
+                for sampleY in [Int(g.top + 4), Int(g.top + g.height / 2)] {
+                    let pixel = try #require(bitmap.colorAt(x: x, y: sampleY)?.usingColorSpace(.sRGB))
+                    #expect(pixel.redComponent > 0.9)
+                    #expect(transparent ? pixel.greenComponent > 0.9 : pixel.greenComponent < 0.2, "transparent=\(transparent) at \(sampleY) got \(pixel)")
+                }
+            }
+        }
+    }
+
     @Test func adaptivePreviewShowsMultilineContentWithoutANativeEditor() throws {
         _ = NSApplication.shared
         var doc = HypeDocument.newDocument()

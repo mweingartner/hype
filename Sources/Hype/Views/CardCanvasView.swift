@@ -6079,7 +6079,10 @@ class CardCanvasNSView: NSView {
 
         let sceneSize = CGSize(width: spec.size.width, height: spec.size.height)
         let bridge = SceneBridge(sceneHeight: spec.size.height)
-        bridge.eventDelegate = self
+        bridge.onActionFinished = { [weak self] scene, nodeId, name in
+            guard let scene = scene as? HypeSKScene else { return }
+            self?.spriteScene(scene, didReceiveEvent: .actionFinished(name: name, nodeId: nodeId))
+        }
         let scene = HypeSKScene(size: sceneSize, sceneHeight: spec.size.height)
         scene.registry = bridge.registry
         scene.eventDelegate = self
@@ -6148,46 +6151,11 @@ class CardCanvasNSView: NSView {
             return nil
         }
 
-        return makeSpriteDispatchContext(partId: part.id, sceneId: resolvedSceneId, scene: scene, nodeId: nodeId)
-    }
-
-    private func makeSpriteDispatchContext(
-        partId: UUID,
-        sceneId: UUID,
-        scene: SceneSpec,
-        nodeId: UUID? = nil
-    ) -> (targetId: UUID, context: ScriptDispatchContext) {
-        var hierarchyPrefix: [UUID] = []
-        var objectScripts: [UUID: String] = [:]
-        var objectDescriptions: [UUID: String] = [:]
-
-        if let nodeId {
-            let path = scene.ancestorPath(for: nodeId)
-            if !path.isEmpty {
-                for node in path {
-                    hierarchyPrefix.append(node.id)
-                    objectScripts[node.id] = node.script
-                    objectDescriptions[node.id] = "\(node.nodeType.rawValue) \"\(node.name)\""
-                }
-            }
-        }
-
-        hierarchyPrefix.append(sceneId)
-        objectScripts[sceneId] = scene.script
-        objectDescriptions[sceneId] = "scene \"\(scene.name)\""
-        hierarchyPrefix.append(partId)
-
-        let targetId = hierarchyPrefix.first ?? sceneId
-        let context = ScriptDispatchContext(
-            hierarchyPrefix: hierarchyPrefix,
-            objectScripts: objectScripts,
-            objectDescriptions: objectDescriptions
-        )
-        return (targetId, context)
+        return ScriptDispatchContext.sprite(partId: part.id, sceneId: resolvedSceneId, scene: scene, nodeId: nodeId)
     }
 
     private func refreshFrameUpdateDispatchPayload(for part: Part, sceneId: UUID, scene: SceneSpec) {
-        let payload = makeSpriteDispatchContext(partId: part.id, sceneId: sceneId, scene: scene)
+        let payload = ScriptDispatchContext.sprite(partId: part.id, sceneId: sceneId, scene: scene)
         let signature = frameUpdateDispatchSignature(for: part)
         frameUpdateDispatchPayloads[part.id] = (
             targetId: payload.targetId,

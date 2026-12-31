@@ -800,6 +800,9 @@ public struct TargetRuntimePackageBuilder {
                             onPartChanged: { part, message in
                                 await model.updatePart(part, dispatchMessage: message)
                             },
+                            onSpriteEvent: { event in
+                                await model.dispatchSpriteEvent(event)
+                            },
                             onMouseUp: { part in
                                 await model.dispatchMouseUp(to: part)
                             }
@@ -868,6 +871,15 @@ public struct TargetRuntimePackageBuilder {
                 }
             }
 
+            func dispatchSpriteEvent(_ event: TargetSpriteEvent) async -> Bool {
+                guard let runtime, currentCardId == event.cardId,
+                      let result = await event.dispatch(in: runtime) else { return false }
+                if result.error != nil || result.navigationTarget != nil || result.modifiedDocument != nil {
+                    await publish(result, runtime: runtime, cardId: event.cardId)
+                }
+                return result.error == nil && currentCardId == event.cardId
+            }
+
             func dispatchMouseUp(to part: Part) async {
                 guard let document, let cardId = currentCardId ?? document.sortedCards.first?.id else { return }
                 let runtime = await runtimeFor(document)
@@ -928,6 +940,7 @@ public struct TargetRuntimePackageBuilder {
             let profileId: String
             let systemProvider: HypeRuntimeSystemProvider
             let onPartChanged: @Sendable (Part, String?) async -> Void
+            let onSpriteEvent: TargetSpriteEventHandler
             let onMouseUp: @Sendable (Part) async -> Void
 
             var body: some View {
@@ -938,7 +951,7 @@ public struct TargetRuntimePackageBuilder {
                     if let card {
                         TargetCardSurface(document: document, cardId: card.id, profile: liveProfile,
                                           systemProvider: systemProvider, onPartChanged: onPartChanged,
-                                          onMouseUp: onMouseUp)
+                                          onSpriteEvent: onSpriteEvent, onMouseUp: onMouseUp)
                             .offset(x: -liveProfile.safeArea.left, y: -liveProfile.safeArea.top)
                     }
                 }

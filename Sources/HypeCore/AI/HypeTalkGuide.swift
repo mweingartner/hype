@@ -248,7 +248,7 @@ public enum HypeTalkGuide {
           - **field (any style):** richText, enterKeyEnabled, lockText, dontWrap, wideMargins (SET-restricted to field; GET reads the stored value on any part)
           - **divider:** dividerOrientation (horizontal | vertical), dividerThickness (alias `thickness`, pixels, default 1), dividerColor (hex)
           - **spriteArea:** scaleMode, showsPhysics, showsFPS, showsNodeCount, sceneName (read-only — name of the active scene), sceneCount (read-only — number of scenes defined)
-        **Global properties:** the date, the time, the ticks, the seconds, the mouseLoc (returns "x,y"), the mouseH, the mouseV, the shiftKey, the optionKey, the commandKey, the version, the musicState, the musicPatterns, the musicInstruments, the appleMusicState, the appleMusicPosition, the appleMusicAuthorization, the appleMusicCapabilities.
+        **Global properties:** the date, the time, the ticks, the seconds, the milliseconds (Unix time in whole milliseconds), the mouseLoc (returns "x,y"), the mouseH, the mouseV, the shiftKey, the optionKey, the commandKey, the version, the musicState, the musicPatterns, the musicInstruments, the appleMusicState, the appleMusicPosition, the appleMusicAuthorization, the appleMusicCapabilities.
 
         ## System & lifecycle messages
 
@@ -1208,7 +1208,7 @@ public enum HypeTalkGuide {
 
         **System / lifecycle (no argument; can be called as `the X` too):**
             the date           the time          the long time     the English time
-            the ticks          the seconds
+            the ticks          the seconds          the milliseconds
             the version        the systemVersion the screenRect
             the diskSpace      the heapSpace     the stackSpace
             the mouseLoc       the mouseH        the mouseV

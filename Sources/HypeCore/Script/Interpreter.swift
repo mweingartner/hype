@@ -4623,7 +4623,7 @@ public struct Interpreter: Sendable {
             // the same name takes precedence — checked below via a
             // direct dictionary lookup (avoids building a `.keys` view).
             case "mouseloc", "mouseh", "mousev",
-                 "date", "time", "ticks", "seconds",
+                 "date", "time", "ticks", "seconds", "milliseconds",
                  "paramcount", "params",
                  "hoveredsprite", "spriteundermouse", "hoveredspritename":
                 // User variable takes precedence over the system property alias.
@@ -5079,6 +5079,8 @@ public struct Interpreter: Sendable {
             return String(Int(Date().timeIntervalSince1970 * 60))
         case "seconds":
             return String(Int(Date().timeIntervalSince1970))
+        case "milliseconds":
+            return String(Int64(Date().timeIntervalSince1970 * 1000))
         case "number":
             return args.first ?? "0"
 
@@ -5356,6 +5358,8 @@ public struct Interpreter: Sendable {
                 return String(Int(Date().timeIntervalSince1970 * 60))
             case "seconds":
                 return String(Int(Date().timeIntervalSince1970))
+            case "milliseconds":
+                return String(Int64(Date().timeIntervalSince1970 * 1000))
             case "paramcount":
                 return String(env.handlerParams.count)
             case "params":

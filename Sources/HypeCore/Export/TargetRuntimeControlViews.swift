@@ -960,7 +960,13 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
             TargetRuntimeGaugeView(part: part)
         case .divider:
             TargetRuntimeDividerView(part: part)
-        case .spriteArea, .audioRecorder, .musicQueue, .unknown:
+        case .spriteArea:
+            #if os(iOS) || os(macOS)
+            TargetSpriteAreaView(part: part, document: document, size: CGSize(width: width, height: height))
+            #else
+            TargetRuntimeUnsupportedView(part: part)
+            #endif
+        case .audioRecorder, .musicQueue, .unknown:
             TargetRuntimeUnsupportedView(part: part)
         }
     }

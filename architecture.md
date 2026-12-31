@@ -977,12 +977,12 @@ on a background queue.
 
 ### 3.4 The bridge: `SceneBridge`
 
-`SceneBridge` (Sources/Hype/SpriteKit/SceneBridge.swift, ~900 LoC) is the
+`SceneBridge` (Sources/HypeCore/SpriteKit/SceneBridge.swift) is the
 single point of translation between the persistent `SceneSpec` and the
 live `SKNode` tree. It owns three pieces of state:
 
 - a `NodeRegistry` mapping `UUID ↔ SKNode` in both directions
-  (Sources/Hype/SpriteKit/NodeRegistry.swift),
+  (Sources/HypeCore/SpriteKit/NodeRegistry.swift),
 - a `CoordinateConverter` for the current scene height,
 - a `[UUID: SKTexture]` cache to avoid re-decoding asset images.
 
@@ -2524,8 +2524,25 @@ implicitly during export; they remain explicit authoring references and fail
 deployment validation until the user imports or replaces them.
 Every export generates `RuntimeShell/HypeRuntimeApp.xcodeproj` and a local
 `RuntimeShell/HypeSource` package. Installed Hype bundles the required source
-under `HypeRuntimeSource`. The desktop editor can still use native controls
-such as SpriteKit that standalone export rejects when a runtime adapter is missing.
+under `HypeRuntimeSource`. Standalone Mac and Apple TV exports still reject
+sprite areas. The Mac editor, iPhone and iPad use the shared `SceneBridge`.
+
+`TargetSpriteAreaView` fits the active scene inside the resolved part. For
+Aspect Fit it centers a proportional viewport and fills that viewport once.
+This prevents a second fit from creating black edges at fractional sizes.
+On Mac, `SpritePreviewRenderer` draws the saved scene into a bounded Metal
+texture. Preview disables actions, physics, media extraction and playback.
+The editor can show this frame through SwiftUI's ImageRenderer without a live view.
+
+On iOS, `MobileSpriteView` hosts an SKView keyed by card, part and scene.
+The host sends `sceneDidLoad` then `openScene` once per presentation. Resizing
+preserves the live scene. Structural edits can rebuild its nodes without
+repeating those handlers. Display ticks skip busy or paused scenes. Touch,
+contact, action completion and frame messages use `TargetSpriteEvent` and
+the desktop's `ScriptDispatchContext.sprite` path. Dispatch resolves IDs
+against the runtime document and stops on scene replacement or script error.
+Scripts can measure wall time using `the milliseconds` or `milliseconds()`.
+The clock has the same epoch as `the seconds`.
 
 - `RuntimeShell/build-macos.sh` builds a local standalone Mac application.
 - `RuntimeShell/build-ios-simulator.sh` builds an unsigned iOS Simulator app

@@ -360,7 +360,7 @@ struct SimulatorRuntimeLauncherTests {
         #expect(result.manifest.supportedPartTypes.contains(PartType.appleMusicBrowser.rawValue))
         #expect(result.manifest.supportedPartTypes.contains(PartType.pianoKeyboard.rawValue))
         #expect(result.manifest.supportedPartTypes.contains(PartType.chart.rawValue))
-        #expect(result.manifest.unsupportedPartTypes.contains(PartType.spriteArea.rawValue))
+        #expect(result.manifest.supportedPartTypes.contains(PartType.spriteArea.rawValue))
     }
 
     @Test(
