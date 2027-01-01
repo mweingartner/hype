@@ -1,7 +1,7 @@
 ---
 type: guide
 title: Designing a stack for multiple devices
-description: Choose a design size, compare layouts and test the same card in Device Hub or Simulator.
+description: Choose a design size, run an interactive device preview and compare it with Simulator.
 updated: 2026-12-31
 ---
 
@@ -19,7 +19,7 @@ You can check whether a phone can reach every button in an existing desktop stac
 
 The editor supports Mac, iPhone, iPad and Apple TV. Custom starts with a Mac canvas and lets you add other targets. Mac-only setup uses Fixed. iPhone and iPad presets describe full-screen windows in points. An actual window can differ when system bars, display settings or multitasking change its usable area.
 
-Preview shows the current card without running handlers, playing media or loading web content. Live media, web, map, document and 3D views have placeholders. Platform-native controls, system bars and focus feedback can look different. Test interaction in the generated app. Standalone export reports parts without an adapter, including some controls that work inside Hype for Mac.
+Preview opens on the current card without running handlers, playing media or loading web content. Live media, web, map, document and 3D views have placeholders. Platform-native controls, system bars and focus feedback can look different. Choose **Run** to try the card locally. Confirm device-specific behavior in the generated app. Standalone export reports parts without an adapter, including some controls that work inside Hype for Mac.
 
 ## Functional details
 
@@ -44,8 +44,9 @@ Older stacks keep their dimensions and stored policy. The [version 3 migration](
 2. Select any additional platforms under **Also support**. Choose a layout and click **Create Stack**. Adding targets changes the set of available object tools.
 3. For an existing stack, choose **View → Stack Settings**. Leave **Keep Current Size** selected to change targets without resizing. **Resize Canvas** leaves parts in place. **Resize and Fit Parts** scales and centers parts and text across cards. Paint and canvas pin distances stay unchanged. Apply records one edit. Cancel discards the draft.
 4. Choose **Preview**, select a supported device, then use **Rotate** for a phone or tablet. Click the warning triangle to see the affected parts. Choose **Edit** to return to the canvas.
-5. Choose **View → Test Stack in Simulator**. Confirm the simulator name and choose **Launch**. Hype prefers a matching installed model. The iPhone app requests the selected orientation. On iPad, use **Rotate** in Device Hub or Simulator to match the preview. Test the controls and navigate between cards.
-6. Choose **View → Export Runtime Packages**. Review layout warnings before continuing. Fix unsupported parts before export. Successful exports appear in Finder. Each package includes an Xcode project, local sources and a copy of the stack.
+5. Choose **Run** beside **Edit** to play a temporary copy. Try a button, type in a field or use the card arrows. Choose **Stop** to return to the original card. You can also choose **Edit** to stop and leave Preview.
+6. Choose **View → Test Stack in Simulator**. Confirm the simulator name and choose **Launch**. Hype prefers a matching installed model. The iPhone app requests the selected orientation. On iPad, use **Rotate** in Device Hub or Simulator to match the preview. Test the controls and navigate between cards.
+7. Choose **View → Export Runtime Packages**. Review layout warnings before continuing. Fix unsupported parts before export. Successful exports appear in Finder. Each package includes an Xcode project, local sources and a copy of the stack.
 
 ![New Stack with an iPhone selected](images/device-layout/new-stack.png)
 
@@ -65,15 +66,24 @@ Hype looks for visible shapes in the same layer and group, including shapes with
 
 A wide, read-only paragraph can use extra height on a tall phone. If wrapped text still overflows, Preview shows the start. Run the stack and swipe inside the field to read the rest. An editable multiline field shows its resting text in Preview. Secure values stay masked. A piano keyboard shows its keys silently, while a map keeps a placeholder until you run the stack.
 
+## Run a local preview
+
+When you open an editable stack with sprite areas, Hype starts in **Select**. This keeps the desktop canvas from running the scene while you prepare a preview. Choose **Preview** and then **Run** to try the stack on a temporary copy. The usual desktop **Browse** tool remains available.
+
+Run uses your latest edits and starts with fresh script variables. It sends the opening messages for the stack and the card you were viewing. A script can take you to a different card. The standalone app starts at the first card, so select that card before Run when comparing startup. Rotate, zoom and switch devices during playback without starting over.
+
+Run activates scripts and media. Only run stacks you trust. Network permission prompts still apply. Stop discards changes to the working copy, but cannot undo an external action that already finished. If a script fails, read the message in the preview, choose **Stop**, then **Edit** to fix the handler. A subsequent Run starts fresh.
+
 ## Preview and run a sprite area
 
 Keep the sprite area on the card for iPhone and iPad. Preview draws the active scene's saved nodes and embedded textures. With **Aspect Fit**, a wide scene stays centered inside a tall area. Its background fills the margins. A transparent area lets the card show through.
 
 1. Select the phone or tablet under **Preview Device**. Check the saved frame, rotate and check the area again. A shape at the edge can be clipped by the scene itself.
-2. Choose **Test Stack in Simulator** to run the scene. A load handler can add or move sprites before you see the first frame. A frame handler can keep moving them. Preview leaves these handlers, actions and media idle.
-3. Tap a sprite and rotate the running device. The scene keeps its state. Touch locations use scene coordinates measured from the top left.
+2. Choose **Run**. A load handler can add or move sprites before you see the first frame. A frame handler can keep moving them. Click a sprite or drag across the area. Clicks and touches use scene coordinates measured from the top left.
+3. Rotate and try the same control. The scene keeps its state. **Stop** restores the idle view with the saved nodes.
+4. Choose **Test Stack in Simulator** to compare the same device and orientation. Compare at the same point in the animation. A script that moves a fixed distance per update travels faster at higher frame rates. Use the elapsed time passed to `frameUpdate` for motion that should keep a steady speed.
 
-To compare a moving scene at rest, use a disposable copy with its scene script and actions disabled. Keep the original for playback. Standalone Mac and Apple TV export still flag sprite areas as unsupported.
+Standalone Mac and Apple TV export still flag sprite areas as unsupported.
 
 ## Compare the same card in landscape
 

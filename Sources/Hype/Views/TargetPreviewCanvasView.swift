@@ -31,7 +31,7 @@ struct TargetPreviewCanvasView: View {
     var body: some View {
         TargetCardSurface(preview: document, cardId: cardId, profile: profile)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Read-only \(profile.displayName) preview. Choose Edit to return to the canvas.")
+            .accessibilityLabel("Read-only \(profile.displayName) preview. Choose Run to interact or Edit to return to the canvas.")
             .accessibilityAddTraits(.isStaticText)
     }
 }

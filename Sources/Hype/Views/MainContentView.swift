@@ -211,7 +211,7 @@ struct MainContentView: View {
     @Binding var document: HypeDocumentWrapper
     @Environment(\.undoManager) private var undoManager
     @State private var currentCardId: UUID?
-    @State private var currentTool: ToolName = .browse
+    @State private var currentTool: ToolName
     @State private var selectedPartIds: Set<UUID> = []
     @State private var editingBackground: Bool = false
     @State private var showAI: Bool = false
@@ -223,12 +223,26 @@ struct MainContentView: View {
     @State private var showTargetSelectionSheet: Bool = false
     @State private var showSimulatorLaunchSheet: Bool = false
     @State private var emulatedProfileId: String?
+    @State private var playback: DevicePreviewSession?
     @State private var canvasZoom: CGFloat = 0
     @State private var cancelNewStack = false
     @State private var debuggerConnectionCount = 0
     @State private var displayedRunningScripts: [RuntimeStatusSnapshot.RunningScriptSummary] = []
     @State private var scriptActivityTask: Task<Void, Never>?
     @State private var scriptActivityShownAt: Date?
+
+    init(document: Binding<HypeDocumentWrapper>) {
+        _document = document
+        _currentTool = State(initialValue: Self.initialTool(for: document.wrappedValue.document))
+    }
+
+    /// Browse starts scene handlers on the authoring document as soon as
+    /// the native canvas mounts. Pick the tool before that first render.
+    static func initialTool(for document: HypeDocument) -> ToolName {
+        guard !document.stack.runtimeModeEnabled, document.stack.userLevel.hypeUserLevel.canAuthorObjects,
+              document.parts.contains(where: { $0.partType == .spriteArea }) else { return .browse }
+        return .select
+    }
 
     /// The window hosting this view, captured by `WindowAccessor`.
     /// Used to compute `isKeyDocument` for notification scoping.
@@ -366,6 +380,7 @@ struct MainContentView: View {
                 updateDisplayedScriptActivity(runningScripts)
             }
             .onReceive(NotificationCenter.default.publisher(for: .cancelRunningScripts)) { _ in
+                stopPlayback()
                 cancelRunningScripts()
             }
             .modifier(ScriptErrorConsoleHandlers(
@@ -383,6 +398,7 @@ struct MainContentView: View {
                 editingBackground: $editingBackground,
                 showAI: $showAI,
                 showRepository: $showRepository,
+                playback: playback,
                 isKeyDocument: isKeyDocument
             ))
             .modifier(ArrangeHandlers(
@@ -428,6 +444,7 @@ struct MainContentView: View {
                 markActiveDocument()
             }
             .onDisappear {
+                stopPlayback()
                 let stackId = document.document.stack.id
                 HypeAutomationRegistry.shared.remove(stackId: stackId)
                 scriptActivityTask?.cancel()
@@ -443,6 +460,8 @@ struct MainContentView: View {
                 }
             }
             .onChange(of: document.document.stack.id) { _, _ in
+                stopPlayback()
+                currentTool = Self.initialTool(for: document.document)
                 resetCurrentCardSelection()
                 updateAutomationRegistry()
             }
@@ -748,6 +767,9 @@ struct MainContentView: View {
                 chooseProfile(targets.primaryProfile)
             }
         }
+        .onChange(of: isRuntimeMode) { _, enabled in
+            if enabled, emulatedProfile != nil { chooseProfile(nil) }
+        }
         .onChange(of: document.document.stack.userLevel) { _, _ in
             if !activeUserLevel.canAuthorObjects { chooseProfile(nil) }
             coerceCurrentToolForUserLevel()
@@ -779,7 +801,21 @@ struct MainContentView: View {
 
     // MARK: - Canvas and Panels
 
+    private func stopPlayback() {
+        playback?.stop()
+        playback = nil
+    }
+
+    private func togglePlayback(on card: UUID) {
+        guard playback == nil else { stopPlayback(); return }
+        playback = DevicePreviewSession(document: document.document, cardId: card, dialogs: AppKitDialogProvider())
+    }
+
     private func chooseProfile(_ profile: HypeDeviceProfile?) {
+        if profile == nil {
+            stopPlayback()
+            if currentTool == .browse { currentTool = Self.initialTool(for: document.document) }
+        }
         emulatedProfileId = profile?.id
         canvasZoom = 0
         selectedPartIds = []
@@ -792,7 +828,8 @@ struct MainContentView: View {
                 if activeUserLevel.canAuthorObjects && !isRuntimeMode {
                     DeviceCanvasToolbar(
                         document: document.document, cardId: cardId, profile: emulatedProfile,
-                        zoom: $canvasZoom, choose: chooseProfile,
+                        zoom: $canvasZoom, playing: playback != nil,
+                        togglePlayback: { togglePlayback(on: cardId) }, choose: chooseProfile,
                         settings: { showTargetSelectionSheet = true },
                         simulate: { showSimulatorLaunchSheet = true }
                     )
@@ -804,9 +841,14 @@ struct MainContentView: View {
                                                   (proxy.size.height - 24) / size.height)))
                     let zoom = canvasZoom == 0 ? fit : canvasZoom
                     if let profile = emulatedProfile {
-                        PreviewViewport(document: document.document, cardId: cardId, profile: profile,
-                                        viewport: proxy.size, zoom: zoom)
-                            .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
+                        if let playback {
+                            DevicePlaybackViewport(session: playback, profile: profile, zoom: zoom)
+                                .accessibilityIdentifier("devicePreview.running")
+                        } else {
+                            PreviewViewport(document: document.document, cardId: cardId, profile: profile,
+                                            viewport: proxy.size, zoom: zoom)
+                                .accessibilityIdentifier(HypeAccessibilityID.canvas(cardId: cardId))
+                        }
                     } else {
                         DeviceCanvas(size: size, zoom: zoom) {
                             CardCanvasView(
@@ -870,9 +912,9 @@ struct MainContentView: View {
                     .help(runningScriptHelpText)
                 }
                 StatusChip {
-                    Image(systemName: toolModeIconName)
+                    Image(systemName: playback == nil ? toolModeIconName : "play.fill")
                         .font(.system(size: 10, weight: .semibold))
-                    Text(toolModeText)
+                    Text(playback == nil ? toolModeText : "Preview · Temporary changes")
                 }
             }
             .padding(.horizontal, 10)
@@ -923,52 +965,37 @@ struct MainContentView: View {
     // MARK: - Navigation
 
     private var cardStatusSummary: CardStatusSummary? {
-        guard let cardId = currentCardId else { return nil }
-        let (index, count) = CardNavigator.cardPosition(currentCardId: cardId, document: document.document)
-        let card = document.document.cards.first { $0.id == cardId }
-        let fallback = "Card \(index + 1)"
-        let title = card?.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-            ? card?.name ?? fallback
-            : fallback
+        guard let cardId = playback?.cardId ?? effectiveCurrentCardId else { return nil }
+        let cards = playback?.sortedCards ?? document.document.sortedCards
+        guard let index = cards.firstIndex(where: { $0.id == cardId }) else { return nil }
+        let name = cards[index].name
         return CardStatusSummary(
-            title: title,
+            title: name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Card \(index + 1)" : name,
             index: index,
-            count: count,
-            isEditingBackground: editingBackground,
+            count: cards.count,
+            isEditingBackground: playback == nil && editingBackground,
             canGoFirst: index > 0,
-            canGoPrevious: canNavigatePrevious,
-            canGoNext: canNavigateNext,
-            canGoLast: index + 1 < count
+            canGoPrevious: index > 0,
+            canGoNext: index + 1 < cards.count,
+            canGoLast: index + 1 < cards.count
         )
     }
 
-    private var canNavigatePrevious: Bool {
-        guard let cardId = effectiveCurrentCardId else { return false }
-        return CardNavigator.navigate(direction: .previous, currentCardId: cardId, document: document.document) != nil
-    }
-
-    private var canNavigateNext: Bool {
-        guard let cardId = effectiveCurrentCardId else { return false }
-        return CardNavigator.navigate(direction: .next, currentCardId: cardId, document: document.document) != nil
-    }
+    private var canNavigatePrevious: Bool { cardStatusSummary?.canGoPrevious == true }
+    private var canNavigateNext: Bool { cardStatusSummary?.canGoNext == true }
 
     private func navigate(_ direction: NavigationDirection) {
-        guard let cardId = currentCardId,
+        if let playback {
+            Task { await playback.navigate(direction) }
+            return
+        }
+        guard let cardId = effectiveCurrentCardId,
               let newId = CardNavigator.navigate(direction: direction, currentCardId: cardId, document: document.document) else { return }
         navigateToCard(newId)
     }
 
-    private func navigatePrevious() {
-        guard let cardId = effectiveCurrentCardId,
-              let newId = CardNavigator.navigate(direction: .previous, currentCardId: cardId, document: document.document) else { return }
-        navigateToCard(newId)
-    }
-
-    private func navigateNext() {
-        guard let cardId = effectiveCurrentCardId,
-              let newId = CardNavigator.navigate(direction: .next, currentCardId: cardId, document: document.document) else { return }
-        navigateToCard(newId)
-    }
+    private func navigatePrevious() { navigate(.previous) }
+    private func navigateNext() { navigate(.next) }
 
     /// Dispatch a lifecycle / system HypeTalk message and write any
     /// document mutations the handler produced back into the
@@ -1525,6 +1552,7 @@ private struct NavigationHandlers: ViewModifier {
     @Binding var editingBackground: Bool
     @Binding var showAI: Bool
     @Binding var showRepository: Bool
+    let playback: DevicePreviewSession?
     let isKeyDocument: Bool
 
     func body(content: Content) -> some View {
@@ -1535,8 +1563,12 @@ private struct NavigationHandlers: ViewModifier {
                     documentStackId: document.document.stack.id,
                     isKeyDocument: isKeyDocument
                 ) else { return }
-                guard let direction = notification.object as? NavigationDirection,
-                      let cardId = currentCardId else { return }
+                guard let direction = notification.object as? NavigationDirection else { return }
+                if let playback {
+                    Task { await playback.navigate(direction) }
+                    return
+                }
+                guard let cardId = currentCardId else { return }
                 if let newId = CardNavigator.navigate(direction: direction, currentCardId: cardId, document: document.document) {
                     navigateToCard(newId)
                 }

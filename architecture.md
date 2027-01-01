@@ -2491,9 +2491,26 @@ constraints enter the document.
 
 `TargetCardSurface` draws the background, background parts, card paint and
 card parts in order. Static preview uses a stub provider, blocks hits and
-substitutes labels for live content. The generated app supplies event handlers.
-The preview viewport scales the completed surface. Its zoom, temporary device
-and rotation never enter the stack model.
+substitutes labels for live content. The idle preview scales the completed
+surface. Run and the generated app supply event handlers. Zoom, temporary
+device and rotation never enter the stack model.
+
+Before the native canvas mounts, authoring windows with sprite areas
+initialize Select to prevent Browse from firing scene handlers into the
+saved document. Explicit Browse and runtime stacks still run normally.
+Returning to the editor can resolve a map address again. An unchanged
+coordinate still sends the location callback without a document write.
+
+Each window can explicitly start a disposable `DevicePreviewSession` from
+its current card. `StackDeploymentPlanner.runtimeDocument` makes a runtime
+copy with fresh globals. `DeploymentLifecycle` handles startup, redirects
+and card changes. The session owns a separate `StackRuntime` with a private
+notification center, outside the editor registry. It uses the Mac dialog,
+system and network approval providers. Part edits go to the actor and
+only the hosted card observes the per-frame document. `DeviceCanvas` magnifies
+the native view so clicks still resolve in scene coordinates. Stop, Edit,
+Halt Current Run and window closure discard the session. Script failure
+shuts it down and leaves the error visible until Stop or Edit.
 
 `AlignmentEngine` computes higher-affinity targets for edges, centers, canvas
 center, 20-point canvas margins, and typographic baselines for text-bearing
@@ -2531,13 +2548,14 @@ sprite areas. The Mac editor, iPhone and iPad use the shared `SceneBridge`.
 Aspect Fit it centers a proportional viewport and fills that viewport once.
 This prevents a second fit from creating black edges at fractional sizes.
 On Mac, `SpritePreviewRenderer` draws the saved scene into a bounded Metal
-texture. Preview disables actions, physics, media extraction and playback.
+texture. Idle preview disables actions, physics, media extraction and playback.
 The editor can show this frame through SwiftUI's ImageRenderer without a live view.
 
-On iOS, `MobileSpriteView` hosts an SKView keyed by card, part and scene.
+On iOS and in Mac preview playback, `TargetLiveSpriteView` hosts an SKView
+keyed by card, part and scene.
 The host sends `sceneDidLoad` then `openScene` once per presentation. Resizing
 preserves the live scene. Structural edits can rebuild its nodes without
-repeating those handlers. Display ticks skip busy or paused scenes. Touch,
+repeating those handlers. Display ticks skip busy or paused scenes. Mouse, touch,
 contact, action completion and frame messages use `TargetSpriteEvent` and
 the desktop's `ScriptDispatchContext.sprite` path. Dispatch resolves IDs
 against the runtime document and stops on scene replacement or script error.

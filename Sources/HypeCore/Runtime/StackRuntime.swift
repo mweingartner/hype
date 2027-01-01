@@ -574,6 +574,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
 
     private let dispatcher = MessageDispatcher()
     private var configuration: StackRuntimeConfiguration
+    // A temporary player can share stack and card IDs with a live editor.
+    // All runtime notifications must stay on that player's private center.
+    private nonisolated let notificationCenter: NotificationCenter
     private var document: HypeDocument
     private var queue: [QueuedDispatch] = []
     private var isProcessing = false
@@ -603,7 +606,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
     #endif
     private let networkQueue = DispatchQueue(label: "com.hype.network.runtime")
 
-    public init(document: HypeDocument, configuration: StackRuntimeConfiguration) {
+    public init(document: HypeDocument, configuration: StackRuntimeConfiguration,
+                notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
         self.document = document
         self.configuration = configuration
     }
@@ -615,6 +620,13 @@ public actor StackRuntime: ScriptRuntimeProviding {
     public func syncDocument(_ document: HypeDocument) async {
         self.document = document
         await reconcileSavedListeners()
+    }
+
+    /// Apply an input change to the current actor state. Replacing a whole
+    /// document here could roll back a concurrent sprite update and would
+    /// also reconcile saved network listeners on every keystroke.
+    package func updatePlaybackPart(_ updated: Part) {
+        document.updatePart(id: updated.id) { $0 = updated }
     }
 
     public func currentDocument() -> HypeDocument {
@@ -803,7 +815,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
 
     public func navigateToCard(_ cardId: UUID) async {
         await MainActor.run {
-            NotificationCenter.default.post(name: Notification.Name("navigateToCard"), object: cardId)
+            self.notificationCenter.post(name: Notification.Name("navigateToCard"), object: cardId)
         }
         // Give SwiftUI/AppKit a frame boundary to commit and paint
         // the card change before a long-running script emits another
@@ -882,7 +894,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         document = updatedDocument
         let stackId = updatedDocument.stack.id
         await MainActor.run {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeDocumentDidChange,
                 object: nil,
                 userInfo: [
@@ -1550,16 +1562,16 @@ public actor StackRuntime: ScriptRuntimeProviding {
             }
         }
         if result.showAllCards {
-            NotificationCenter.default.post(name: Notification.Name("showAllCards"), object: nil)
+            self.notificationCenter.post(name: Notification.Name("showAllCards"), object: nil)
         }
         if let navTarget = result.navigationTarget {
             Task { @MainActor in
-                NotificationCenter.default.post(name: Notification.Name("navigateToCard"), object: navTarget)
+                self.notificationCenter.post(name: Notification.Name("navigateToCard"), object: navTarget)
             }
         }
         if let projectTarget = result.projectNavigationTarget {
             Task { @MainActor in
-                NotificationCenter.default.post(name: .navigateToProjectTarget, object: projectTarget)
+                self.notificationCenter.post(name: .navigateToProjectTarget, object: projectTarget)
             }
         }
         if let err = result.error {
@@ -1572,7 +1584,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 userInfo["objectId"] = objectId
             }
             DispatchQueue.main.async {
-                NotificationCenter.default.post(name: Notification.Name("showScriptError"), object: nil, userInfo: userInfo)
+                self.notificationCenter.post(name: Notification.Name("showScriptError"), object: nil, userInfo: userInfo)
             }
         }
         return (returnedResult, documentChanged)
@@ -1582,7 +1594,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         let stackId = document.stack.id
         let updatedDocument = document
         DispatchQueue.main.async {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeDocumentDidChange,
                 object: nil,
                 userInfo: [
@@ -1596,7 +1608,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
     private func postStatusChange() {
         let stackId = document.stack.id
         DispatchQueue.main.async {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeStatusDidChange,
                 object: nil,
                 userInfo: [

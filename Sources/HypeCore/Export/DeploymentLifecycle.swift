@@ -13,11 +13,12 @@ public enum DeploymentLifecycle {
         }
     }
 
-    public static func start(_ runtime: StackRuntime) async throws -> UUID {
+    public static func start(_ runtime: StackRuntime, initialCardId: UUID? = nil) async throws -> UUID {
         let document = await runtime.currentDocument()
-        guard let first = document.sortedCards.first else { throw Failure.missingCard }
-        let target = try await send("openStack", to: document.stack.id, card: first.id, runtime: runtime)
-        return try await navigate(runtime, from: nil, to: target ?? first.id)
+        guard let first = initialCardId ?? document.sortedCards.first?.id,
+              document.cards.contains(where: { $0.id == first }) else { throw Failure.missingCard }
+        let target = try await send("openStack", to: document.stack.id, card: first, runtime: runtime)
+        return try await navigate(runtime, from: nil, to: target ?? first)
     }
 
     public static func navigate(_ runtime: StackRuntime, from previous: UUID?, to destination: UUID) async throws -> UUID {

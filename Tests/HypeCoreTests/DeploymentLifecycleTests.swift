@@ -24,6 +24,38 @@ struct DeploymentLifecycleTests {
         await runtime.shutdown()
     }
 
+    @MainActor @Test func playbackNotificationsStayOutOfTheEditor() async throws {
+        let source = HypeDocument.newDocument()
+        let local = NotificationCenter()
+        let runtime = StackRuntime(document: source, configuration: .init(), notificationCenter: local)
+        let navigation = Notification.Name("navigateToCard")
+        let card = source.cards[0].id
+        let counts = NotificationCounts()
+        var tokens: [(NotificationCenter, NSObjectProtocol)] = []
+        for center in [local, NotificationCenter.default] {
+            for name in [navigation, .stackRuntimeDocumentDidChange] {
+                let token = center.addObserver(forName: name, object: nil, queue: nil) { note in
+                    guard note.object as? UUID == card || note.userInfo?["stackId"] as? UUID == source.stack.id else { return }
+                    MainActor.assumeIsolated {
+                        if center === local { counts.local += 1 } else { counts.editor += 1 }
+                    }
+                }
+                tokens.append((center, token))
+            }
+        }
+        defer { for (center, token) in tokens { center.removeObserver(token) } }
+        await runtime.publishDocument(source)
+        await runtime.navigateToCard(card)
+        #expect(counts.local == 2)
+        #expect(counts.editor == 0)
+        await runtime.shutdown()
+    }
+
+    @MainActor private final class NotificationCounts {
+        var local = 0
+        var editor = 0
+    }
+
     @Test func generatedShellStartsRuntimeOnEveryPlatform() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

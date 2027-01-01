@@ -44,7 +44,13 @@ struct DeviceCanvas<Content: View>: NSViewRepresentable {
         if resized { host.setFrameSize(size) }
         if resized || abs(scroll.magnification - zoom) > 0.00001 {
             scroll.setMagnification(zoom, centeredAt: NSPoint(x: size.width / 2, y: size.height / 2))
-            if resized { scroll.contentView.scroll(to: .zero) }
+            if resized {
+                // Start at the leading edge only on scrollable axes. A raw
+                // zero origin pins a fitted card to the corner on rotation.
+                let clip = scroll.contentView
+                let start = NSRect(origin: .zero, size: clip.bounds.size)
+                clip.scroll(to: clip.constrainBoundsRect(start).origin)
+            }
         }
     }
 }
@@ -134,6 +140,8 @@ struct DeviceCanvasToolbar: View {
     let cardId: UUID
     let profile: HypeDeviceProfile?
     @Binding var zoom: CGFloat
+    let playing: Bool
+    var togglePlayback: () -> Void
     var choose: (HypeDeviceProfile?) -> Void
     var settings: () -> Void
     var simulate: () -> Void
@@ -143,7 +151,15 @@ struct DeviceCanvasToolbar: View {
     var body: some View {
         HStack(spacing: 8) {
             if let profile {
-                Button("Edit") { choose(nil) }.help("Return to the editable canvas")
+                Button("Edit") { choose(nil) }.fixedSize().help("Return to the editable canvas")
+                Button(playing ? "Stop" : "Run", systemImage: playing ? "stop.fill" : "play.fill",
+                       action: togglePlayback)
+                    .buttonStyle(.borderedProminent)
+                    .tint(playing ? .red : .accentColor)
+                    .fixedSize()
+                    .accessibilityIdentifier("devicePreview.playback")
+                    .help(playing ? "Stop playback and discard temporary changes"
+                                  : "Run this card on a temporary copy. Scripts and media can start.")
                 if let rotated = profile.rotated {
                     Button("Rotate", systemImage: "rotate.right") { choose(rotated) }
                         .labelStyle(.iconOnly).help("Rotate to \(rotated.orientation.rawValue)")
@@ -152,20 +168,20 @@ struct DeviceCanvasToolbar: View {
                 Button("Preview", systemImage: "eye") { choose(targets.primaryProfile) }
                     .help("Preview the current card on \(targets.primaryProfile.displayName)")
             }
-            Menu {
-                DevicePreviewMenu(targets: targets, selected: profile, select: choose)
-                Divider()
-                Button("Stack Settings…", action: settings)
-            } label: {
-                Text((profile ?? targets.primaryProfile).sizedForCanvas(document.stack).deviceName).lineLimit(1)
+            let device = (profile ?? targets.primaryProfile).sizedForCanvas(document.stack)
+            ViewThatFits(in: .horizontal) {
+                if let profile {
+                    HStack(spacing: 8) {
+                        deviceMenu(device.deviceName)
+                        Text("\(profile.width) × \(profile.height)  ·  \(targets.layoutPolicy.title)")
+                            .foregroundStyle(.secondary).monospacedDigit()
+                    }
+                }
+                deviceMenu(device.deviceName)
+                deviceMenu(device.platform.deviceLabel)
             }
-            .fixedSize()
-            if let profile {
-                ViewThatFits {
-                    Text("\(profile.width) × \(profile.height)  ·  \(targets.layoutPolicy.title)")
-                    Text(targets.layoutPolicy.title)
-                    EmptyView()
-                }.foregroundStyle(.secondary).monospacedDigit()
+            .lineLimit(1)
+            if let profile, !playing {
                 LayoutIssueButton(document: document, profiles: [profile], currentCard: cardId)
             }
             Spacer(minLength: 0)
@@ -186,5 +202,15 @@ struct DeviceCanvasToolbar: View {
         .controlSize(.small)
         .padding(.horizontal, 10).padding(.vertical, 7)
         .background(.bar)
+    }
+
+    private func deviceMenu(_ title: String) -> some View {
+        Menu(title) {
+            DevicePreviewMenu(targets: targets, selected: profile, select: choose)
+            Divider()
+            Button("Stack Settings…", action: settings)
+        }
+        .fixedSize()
+        .help((profile ?? targets.primaryProfile).displayName)
     }
 }

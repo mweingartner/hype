@@ -516,9 +516,15 @@ struct CardCanvasView: NSViewRepresentable {
         /// and setPartCalendarDate. Dispatches `locationResolved`
         /// so HypeTalk authors can react.
         func setPartMapCoordinate(id: UUID, lat: Double, lon: Double) {
-            parent.document.document.updatePart(id: id) { part in
-                part.mapCenterLat = lat
-                part.mapCenterLon = lon
+            guard let map = parent.document.document.part(byId: id), map.partType == .map else { return }
+            // Reopening the canvas after Preview can resolve an existing
+            // address again. Even an identical binding write marks the
+            // FileDocument edited and lets AppKit autosave the package.
+            if map.mapCenterLat != lat || map.mapCenterLon != lon {
+                parent.document.document.updatePart(id: id) { part in
+                    part.mapCenterLat = lat
+                    part.mapCenterLon = lon
+                }
             }
             dispatchMessage("locationResolved", to: id)
         }

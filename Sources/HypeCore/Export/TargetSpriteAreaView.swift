@@ -44,30 +44,30 @@ struct TargetSpriteAreaView: View {
     }
 
     @ViewBuilder private func content(_ scene: SceneSpec, area: SpriteAreaSpec, viewport: CGSize) -> some View {
-        #if os(iOS)
         if let surface, let dispatch = surface.dispatch, let entry = area.activeSceneEntry {
             let route = ScriptDispatchContext.sprite(partId: part.id, sceneId: entry.id, scene: scene)
             let hasFrameHandler = MessageDispatcher().hasHandler(
                 message: "frameUpdate", targetId: route.targetId, document: document,
                 currentCardId: surface.cardId, scriptContext: route.context
             )
-            MobileSpriteView(
+            TargetLiveSpriteView(
                 cardId: surface.cardId, part: part, sceneId: entry.id, spec: scene,
                 repository: document.assetRepository, hasFrameHandler: hasFrameHandler, dispatch: dispatch
             )
             .id(entry.id)
             .id(surface.cardId)
-        }
-        #else
-        if let image = SpritePreviewRenderer.shared?.image(
-            scene, repository: document.assetRepository, transparent: part.transparentBackground,
-            size: viewport, scale: surface?.scale ?? 1
-        ) {
-            Image(decorative: image, scale: 1).resizable()
         } else {
-            Text("Sprite preview unavailable").font(.caption)
+            #if os(macOS)
+            if let image = SpritePreviewRenderer.shared?.image(
+                scene, repository: document.assetRepository, transparent: part.transparentBackground,
+                size: viewport, scale: surface?.scale ?? 1
+            ) {
+                Image(decorative: image, scale: 1).resizable()
+            } else {
+                Text("Sprite preview unavailable").font(.caption)
+            }
+            #endif
         }
-        #endif
     }
 }
 #endif
