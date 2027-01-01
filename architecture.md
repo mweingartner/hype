@@ -2,7 +2,7 @@
 type: architecture
 title: Hype Architecture
 description: The product and runtime architecture — source of truth for subsystems, persistence, scripting, rendering, AI, and platform footprint.
-updated: 2026-12-31
+updated: 2027-01-01
 ---
 
 # Hype Architecture
@@ -58,6 +58,7 @@ hype/
 ├── Sources/
 │   ├── Hype/                       # Executable target — UI / AppKit / SpriteKit host
 │   │   ├── HypeApp.swift           # @main, DocumentGroup, menu commands
+│   │   ├── SoftwareUpdates.swift   # Sparkle session and Mac update controls
 │   │   ├── OpenAISpeechOutputProvider.swift # App-side speech playback adapter
 │   │   ├── MCP/                    # Loopback MCP automation server + live-stack registry
 │   │   ├── Accessibility/          # Stable AX IDs + virtual canvas hierarchy
@@ -281,6 +282,20 @@ rendering/audio/image utilities, but it does not own SwiftUI windows or live
 SpriteKit nodes. AudioKit is vendored in `Vendor/AudioKit/` (5.2.3, platform-floor
 patch for the macOS 13 SDK requirement); see `Vendor/AudioKit/HYPE_VENDOR_NOTE.md`
 for rationale.
+
+#### Mac editor updates
+
+The app delegate starts one `SoftwareUpdates` session in the bundled editor.
+The Hype menu and the Updates tab observe that controller's Sparkle state.
+Sparkle manages the schedule, download, installation on quit and explicit
+relaunch through AppKit. The normal document termination and autosave path
+remains in effect. HypeCore, exported runtimes and the CLI have no updater.
+
+`script/build_and_run.sh` reads `VERSION`, embeds Sparkle and its helpers,
+signs nested code before the app and checks the assembled bundle.
+`scripts/release-mac.sh` prepares a notarized ZIP and a signed appcast for
+the [stable GitHub release](docs/mac-app-updates.md). The latest-release URL
+serves the feed. Each download URL names a particular version.
 
 ### 1.2 The big picture in one diagram
 
