@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "HypeCore", targets: ["HypeCore"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.11.2"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", exact: "1.5.0"),
         // Vendored: upstream AudioKit's declared macOS minimum (10.13/11) no longer
         // compiles under current SDKs (auAudioUnit is macOS 13+). See
@@ -31,13 +32,19 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "Hype",
-            dependencies: ["HypeCore", "HypeMLX"],
+            dependencies: [
+                "HypeCore", "HypeMLX",
+                .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS])),
+            ],
             path: "Sources/Hype",
             exclude: ["SpriteKit/README.md"],
             resources: [
                 .process("Resources/HypeDocIcon.icns"),
                 .process("Resources/AppIcon.icns"),
                 .process("Resources/OpenSourceManifest.json"),
+            ],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"], .when(platforms: [.macOS])),
             ]
         ),
         .executableTarget(

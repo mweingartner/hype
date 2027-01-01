@@ -1,0 +1,3 @@
+# Mac updates
+
+Place “Check for Updates…” below About Hype, available without a document. Add an Updates tab to the existing Settings form with the running version, a manual check, last check time, automatic daily checks and a subordinate option to download and install on quit. Use labeled native controls and disable dependent actions during unavailability. Leave manual checks available when scheduling is off. Sparkle presents progress, errors, release information and the explicit restart choice. Validate the menu and pane with Accessibility and exercise a signed upgrade on a disposable Mac app.
