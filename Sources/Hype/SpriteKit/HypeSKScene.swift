@@ -11,7 +11,7 @@ enum SpriteEvent: Sendable {
     case keyUp(characters: String, keyCode: UInt16)
     case contactBegan(nodeA: UUID, nodeB: UUID)
     case contactEnded(nodeA: UUID, nodeB: UUID)
-    case frameUpdate(deltaTime: TimeInterval)
+    case frameUpdate(time: TimeInterval)
     case sceneDidLoad
     case actionFinished(name: String, nodeId: UUID)
 }
@@ -25,7 +25,7 @@ final class HypeSKScene: SKScene {
     @MainActor weak var eventDelegate: SpriteEventDelegate?
     @MainActor var registry: NodeRegistry?
     private var converter: CoordinateConverter
-    private var lastUpdateTime: TimeInterval = 0
+    @MainActor var frameClock = SpriteFrameClock()
 
     @MainActor
     init(size: CGSize, sceneHeight: Double) {
@@ -95,9 +95,7 @@ final class HypeSKScene: SKScene {
 
     @MainActor
     override func update(_ currentTime: TimeInterval) {
-        let dt = lastUpdateTime == 0 ? 0 : currentTime - lastUpdateTime
-        lastUpdateTime = currentTime
-        eventDelegate?.spriteScene(self, didReceiveEvent: .frameUpdate(deltaTime: dt))
+        eventDelegate?.spriteScene(self, didReceiveEvent: .frameUpdate(time: currentTime))
     }
 
     // MARK: - Hit Testing

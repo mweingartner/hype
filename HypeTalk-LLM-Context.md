@@ -577,6 +577,11 @@ bodies, restitution, velocity, and actions. Do not simulate those with `on
 idle` or `on frameUpdate` unless the user explicitly asks for custom scripted
 movement.
 
+For custom scripted movement, `frameUpdate` targets 60 steps per active second
+on Mac, iPhone and iPad. The optional `dt` argument is 1/60 second. Existing
+per-step movement works unchanged. A redraw can show several steps together.
+Use `the milliseconds` when you need elapsed wall time.
+
 If a SpriteKit request needs input handling, use handlers like `keyDown`,
 `keyUp`, `beginContact`, or `endContact` to adjust physics state or actions
 instead of moving sprites by hand every frame.

@@ -1063,7 +1063,11 @@ public enum HypeTalkGuide {
             -- Top-level executable statements outside a handler are
             -- rejected.
 
-        **Nudge a sprite every frame (read-modify-write `the loc`):**
+        **Nudge a sprite each simulation step (read-modify-write `the loc`):**
+        Hype targets 60 `frameUpdate` calls per active second. The optional
+        `dt` parameter is 1/60 second. Several steps can share a redraw.
+        Keep existing per-step increments. Do not scale them by the display rate.
+
             on frameUpdate
               put the loc of sprite "enemy" into pos
               put item 1 of pos into ex

@@ -5629,6 +5629,23 @@ public struct Interpreter: Sendable {
             return try partPropertyValue(document.parts[idx], property: property, document: document, context: context)
         }
 
+        // Resolve a sprite directly, as the setter does. Evaluating the
+        // target as a general object first would enumerate every card part
+        // and resolve the same node a second time on every position read.
+        let sceneNodeTypes = ["sprite", "label", "shape", "emitter", "audio", "tilemap", "camera", "video", "crop", "effect", "light", "group"]
+        if case .objectRef(let ref) = targetExpr, sceneNodeTypes.contains(ref.objectType) {
+            let nodeName = try await evaluate(ref.identifier, env: &env, document: document, context: context)
+            if let location = nodeLocation(
+                named: nodeName,
+                objectType: ref.objectType,
+                document: document,
+                currentCardId: context.currentCardId
+            ) {
+                return nodePropertyValue(location.node, property: lower)
+            }
+            // Don't return "" — fall through to try as a card-level Part
+        }
+
         let targetVal = try await evaluate(targetExpr, env: &env, document: document, context: context)
 
         // Stack-level properties: `the defaultFont of stack`, `the name of stack`, etc.
@@ -5724,23 +5741,6 @@ public struct Interpreter: Sendable {
                     }
                 }
             }
-        }
-
-        // Property of a scene node (sprite, label, shape, etc.) via object reference.
-        // If the node isn't found, fall through to try as a Part (handles ambiguous
-        // types like "video" which can be both a scene node and a card-level Part).
-        let sceneNodeTypes = ["sprite", "label", "shape", "emitter", "audio", "tilemap", "camera", "video", "crop", "effect", "light", "group"]
-        if case .objectRef(let ref) = targetExpr, sceneNodeTypes.contains(ref.objectType) {
-            let nodeName = try await evaluate(ref.identifier, env: &env, document: document, context: context)
-            if let location = nodeLocation(
-                named: nodeName,
-                objectType: ref.objectType,
-                document: document,
-                currentCardId: context.currentCardId
-            ) {
-                return nodePropertyValue(location.node, property: lower)
-            }
-            // Don't return "" — fall through to try as a card-level Part
         }
 
         if case .objectRef(let ref) = targetExpr, ref.objectType == "scene" {
@@ -9264,12 +9264,14 @@ public struct Interpreter: Sendable {
     }
 
     private func spriteAreaPartIndices(document: HypeDocument, currentCardId: UUID) -> [Int] {
-        let cardParts = document.partsForCard(currentCardId)
-        let bgParts = document.cards
-            .first(where: { $0.id == currentCardId })
-            .map { document.partsForBackground($0.backgroundId) } ?? []
-        let ids = Set((cardParts + bgParts).filter { $0.partType == .spriteArea }.map(\.id))
-        return document.parts.indices.filter { ids.contains(document.parts[$0].id) }
+        // Preserve document order without copying all non-sprite parts
+        // into temporary card and background arrays for every node access.
+        let backgroundId = document.cards.first { $0.id == currentCardId }?.backgroundId
+        return document.parts.indices.filter { index in
+            guard document.parts[index].partType == .spriteArea else { return false }
+            if let owner = document.parts[index].cardId { return owner == currentCardId }
+            return backgroundId != nil && document.parts[index].backgroundId == backgroundId
+        }
     }
 
     private func resolveSpriteAreaPartIndex(

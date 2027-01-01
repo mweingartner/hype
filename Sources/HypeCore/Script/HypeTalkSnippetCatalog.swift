@@ -257,7 +257,7 @@ public enum HypeTalkSnippetCatalog {
 
         // Sprites
         handler("sceneDidLoad", "Runs once when a sprite scene loads.", category: "Sprites", keywords: ["spritekit", "start"]),
-        handler("frameUpdate", "Runs every frame — keep it light.", category: "Sprites", keywords: ["spritekit", "loop", "tick", "game"]),
+        handler("frameUpdate", "Runs up to 60 steps per second. Keep each step short.", category: "Sprites", keywords: ["spritekit", "loop", "tick", "game"]),
         handler("beginContact", "Runs when two physics bodies touch.", category: "Sprites", keywords: ["spritekit", "collision", "physics"]),
         handler("endContact", "Runs when two physics bodies separate.", category: "Sprites", keywords: ["spritekit", "collision"]),
         handler("actionFinished", "Runs when a sprite action completes.", category: "Sprites", keywords: ["spritekit", "animation"]),

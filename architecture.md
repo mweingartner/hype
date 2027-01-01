@@ -937,7 +937,7 @@ focused — its job is to:
 1. Forward mouse and keyboard events to a delegate, after converting
    coordinates and resolving hit-test targets to UUIDs.
 2. Receive physics contact callbacks and forward them as UUID pairs.
-3. Tick a `frameUpdate` event each render frame.
+3. Forward the SpriteKit timestamp to the scene’s `SpriteFrameClock` for scheduled `frameUpdate` messages.
 
 The delegate protocol — and the canonical event surface — is
 `SpriteEventDelegate`:
@@ -952,7 +952,7 @@ enum SpriteEvent: Sendable {
     case keyUp(characters: String, keyCode: UInt16)
     case contactBegan(nodeA: UUID, nodeB: UUID)
     case contactEnded(nodeA: UUID, nodeB: UUID)
-    case frameUpdate(deltaTime: TimeInterval)
+    case frameUpdate(time: TimeInterval)
     case sceneDidLoad
     case actionFinished(name: String, nodeId: UUID)
 }
@@ -2555,10 +2555,26 @@ On iOS and in Mac preview playback, `TargetLiveSpriteView` hosts an SKView
 keyed by card, part and scene.
 The host sends `sceneDidLoad` then `openScene` once per presentation. Resizing
 preserves the live scene. Structural edits can rebuild its nodes without
-repeating those handlers. Display ticks skip busy or paused scenes. Mouse, touch,
+repeating those handlers. Mouse, touch,
 contact, action completion and frame messages use `TargetSpriteEvent` and
 the desktop's `ScriptDispatchContext.sprite` path. Dispatch resolves IDs
 against the runtime document and stops on scene replacement or script error.
+Desktop Browse, interactive previews and deployed mobile apps use a
+`SpriteFrameClock` per scene. SpriteKit supplies monotonic display timestamps.
+The clock keeps fractional steps and retains up to eight pending 1/60-second
+steps during a short delay. A pause, backwards timestamp or gap of at least
+half a second resets it. SpriteKit continues to run native actions and physics.
+
+`StackRuntime.dispatchSpriteFrames` serializes the steps as one queue item.
+Each step resolves the current scene and passes the previous step's state
+through the normal message hierarchy. The display owner receives the final
+snapshot. A changed actor document still goes through the three-way merge.
+During Browse, only read live positions from a scene that has already applied
+the current spec. Otherwise an older draw can rewind the next step.
+
+Catch-up stops on navigation, pause, replacement, cancellation, error, a
+concurrent edit or exhaustion of the batch time budget. Ordinary sends and
+input handlers retain their arguments and progressive document publication.
 Scripts can measure wall time using `the milliseconds` or `milliseconds()`.
 The clock has the same epoch as `the seconds`.
 

@@ -73,7 +73,7 @@ private final class TargetLiveSpriteScene: SKScene, SKPhysicsContactDelegate {
     private var delivery: Task<Void, Never>?
     private var stopped = false
     private var pointer = PointSpec()
-    private var lastUpdate: TimeInterval?
+    private var frameClock = SpriteFrameClock()
 
     func apply(_ next: TargetLiveSpriteView) {
         let previous = model
@@ -96,7 +96,7 @@ private final class TargetLiveSpriteScene: SKScene, SKPhysicsContactDelegate {
             bridge.apply(spec: spec, to: self, repository: next.repository)
         }
         if next.part.transparentBackground { backgroundColor = .clear }
-        if spec.isPaused { lastUpdate = nil }
+        if spec.isPaused || !next.hasFrameHandler { frameClock = SpriteFrameClock() }
     }
 
     func start() {
@@ -113,19 +113,16 @@ private final class TargetLiveSpriteScene: SKScene, SKPhysicsContactDelegate {
         isPaused = true
     }
 
-    /// Serialize load, input and frame handlers. Skip busy display ticks
-    /// instead of queuing a growing backlog behind slow scripts.
     override func update(_ currentTime: TimeInterval) {
-        guard !isPaused, model?.hasFrameHandler == true, delivery == nil else { return }
-        let dt = currentTime - (lastUpdate ?? currentTime)
-        lastUpdate = currentTime
-        enqueue("frameUpdate", params: [String(dt)])
+        guard !isPaused, model?.hasFrameHandler == true else { return }
+        let steps = frameClock.advance(to: currentTime, busy: delivery != nil)
+        if steps > 0 { enqueue("frameUpdate", steps: steps) }
     }
 
-    private func enqueue(_ message: String, nodeId: UUID? = nil, params: [String] = []) {
+    private func enqueue(_ message: String, nodeId: UUID? = nil, params: [String] = [], steps: Int = 0) {
         guard !stopped, let model else { return }
         let event = TargetSpriteEvent(cardId: model.cardId, partId: model.part.id, sceneId: model.sceneId,
-                                      nodeId: nodeId, message: message, params: params, position: pointer)
+                                      nodeId: nodeId, message: message, params: params, position: pointer, frameSteps: steps)
         if message == "mouseDragged", pending.last?.message == message { pending.removeLast() }
         pending.append(event)
         guard delivery == nil else { return }

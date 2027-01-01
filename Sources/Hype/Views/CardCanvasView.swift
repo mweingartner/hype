@@ -1571,6 +1571,21 @@ struct CardCanvasView: NSViewRepresentable {
             }
         }
 
+        func dispatchSpriteFrames(_ steps: Int, partId: UUID, sceneId: UUID, position: PointSpec,
+                                  completion: @escaping @MainActor () -> Void) {
+            let cardId = parent.currentCardId
+            let snapshot = nsView?.liveAccurateSnapshot() ?? parent.document.document
+            let config = runtimeConfiguration()
+            Task { @MainActor in
+                defer { completion() }
+                let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
+                let result = await runtime.dispatchSpriteFrames(
+                    steps, partId: partId, sceneId: sceneId, cardId: cardId, position: position
+                )
+                self.applyDispatchResult(result)
+            }
+        }
+
         private func runtimeConfiguration() -> StackRuntimeConfiguration {
             let stack = parent.document.document.stack
             let fileProvider: any FileAccessProvider = stack.fileAccessAllowed
@@ -2238,7 +2253,7 @@ class CardCanvasNSView: NSView {
     }
     private var pendingSceneLoads: Set<SpriteLifecycleDispatchKey> = []
     private var frameUpdateDispatchInFlight: Set<UUID> = []
-    private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, context: ScriptDispatchContext, hasHandler: Bool)] = [:]
+    private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, hasHandler: Bool)] = [:]
     private var frameUpdateDispatchSignatures: [UUID: String] = [:]
     /// Circuit-breaks a sprite area after a script runtime error until
     /// its scene/script signature changes. This prevents a bad
@@ -5815,7 +5830,12 @@ class CardCanvasNSView: NSView {
             guard let registry = scene.registry,
                   !registry.allIDs().isEmpty else { continue }
             let sceneHeight = Double(scene.size.height)
-            guard var areaSpec = snapshot.parts.first(where: { $0.id == partId })?.spriteAreaSpecModel,
+            // A completed script frame can arrive before draw() has pushed
+            // its positions into SpriteKit. Reading the previous presentation
+            // back then would undo those steps on the next display tick.
+            guard let part = snapshot.part(byId: partId),
+                  loadedSceneSpecs[partId] == part.sceneSpec,
+                  var areaSpec = part.spriteAreaSpecModel,
                   let activeScene = areaSpec.activeScene else { continue }
             let mergedScene = LiveSceneStateSync.merged(
                 scene: activeScene,
@@ -5953,6 +5973,9 @@ class CardCanvasNSView: NSView {
                        let scene = spriteScenes[part.id],
                        let spec = part.activeSceneSpec {
                         let previousSpec = previousActiveSceneSpec(for: part)
+                        if spec.isPaused || previousSceneId != currentSceneId {
+                            scene.frameClock = SpriteFrameClock()
+                        }
                         let needsRebuild = bridge.applyLiveUpdates(
                             spec: spec,
                             previousSpec: previousSpec,
@@ -6165,7 +6188,6 @@ class CardCanvasNSView: NSView {
         let signature = frameUpdateDispatchSignature(for: part)
         frameUpdateDispatchPayloads[part.id] = (
             targetId: payload.targetId,
-            context: payload.context,
             hasHandler: spriteHierarchyHasHandler(named: "frameUpdate", partId: part.id, scriptContext: payload.context)
         )
         frameUpdateDispatchSignatures[part.id] = signature
@@ -6964,7 +6986,10 @@ extension CardCanvasNSView: SpriteEventDelegate {
     func spriteScene(_ scene: HypeSKScene, didReceiveEvent event: SpriteEvent) {
         // Find the spriteArea part ID that owns this scene
         guard let partId = spriteScenes.first(where: { $0.value === scene })?.key else { return }
-        guard !spriteDispatchIsBlocked(for: partId) else { return }
+        guard !spriteDispatchIsBlocked(for: partId) else {
+            scene.frameClock = SpriteFrameClock()
+            return
+        }
 
         // Record scene-local mouse position for any pointer-carrying
         // event. The stored position backs `the mouseLoc` during the
@@ -7063,13 +7088,9 @@ extension CardCanvasNSView: SpriteEventDelegate {
             if nodeB != nodeA, let payload = spriteDispatchContext(for: partId, nodeId: nodeB) {
                 coordinator?.dispatchMessage("endContact", to: payload.targetId, params: [nodeNames[nodeA] ?? ""], scriptContext: payload.context)
             }
-        case .frameUpdate(let deltaTime):
-            let toolState = effectiveMouseToolState
-            guard toolState.category == .browse, activeFieldEditor == nil else {
-                frameUpdateDispatchInFlight.remove(partId)
-                return
-            }
-            guard !frameUpdateDispatchInFlight.contains(partId) else {
+        case .frameUpdate(let time):
+            guard effectiveMouseToolState.category == .browse, activeFieldEditor == nil, !scene.isPaused else {
+                scene.frameClock = SpriteFrameClock()
                 return
             }
             if frameUpdateDispatchPayloads[partId] == nil,
@@ -7077,36 +7098,20 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 refreshFrameUpdateDispatchPayloadIfNeeded(for: part)
             }
             guard let payload = frameUpdateDispatchPayloads[partId],
-                  payload.hasHandler,
-                  let coordinator else {
+                  payload.hasHandler, let coordinator else {
+                scene.frameClock = SpriteFrameClock()
                 return
             }
-
-            // Plumb the last-known mouse position so `the mouseLoc` /
-            // `the mouseH` / `the mouseV` return real cursor coords
-            // inside `on frameUpdate` handlers. Without this the
-            // dispatch defaults to (0, 0) and scripts that compute
-            // cursor-vs-sprite distance every frame silently compare
-            // against the scene origin — e.g. the AI-generated
-            // "accelerate the ball when the cursor touches it"
-            // pattern appeared completely dead because the condition
-            // `sqrt(dx*dx + dy*dy) < 20` measured the distance from
-            // the ball to (0,0), not to the cursor.
-            let mousePos = lastSceneMousePosition[partId]
-            let mouseX = mousePos?.x ?? 0
-            let mouseY = mousePos?.y ?? 0
+            let steps = scene.frameClock.advance(to: time, busy: frameUpdateDispatchInFlight.contains(partId))
+            guard steps > 0 else { return }
             frameUpdateDispatchInFlight.insert(partId)
-            coordinator.dispatchMessage(
-                "frameUpdate",
-                to: payload.targetId,
-                params: [String(deltaTime)],
-                mouseX: mouseX,
-                mouseY: mouseY,
-                scriptContext: payload.context,
-                completion: { [weak self] in
-                    self?.frameUpdateDispatchInFlight.remove(partId)
-                }
-            )
+            // All steps see the most recent scene-local pointer position.
+            coordinator.dispatchSpriteFrames(
+                steps, partId: partId, sceneId: payload.targetId,
+                position: lastSceneMousePosition[partId] ?? PointSpec()
+            ) { [weak self] in
+                self?.frameUpdateDispatchInFlight.remove(partId)
+            }
         case .sceneDidLoad:
             // Lifecycle events are now dispatched directly from rebuildSpriteScene()
             // This case is kept for completeness but should not fire in normal flow

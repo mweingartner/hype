@@ -81,9 +81,26 @@ Keep the sprite area on the card for iPhone and iPad. Preview draws the active s
 1. Select the phone or tablet under **Preview Device**. Check the saved frame, rotate and check the area again. A shape at the edge can be clipped by the scene itself.
 2. Choose **Run**. A load handler can add or move sprites before you see the first frame. A frame handler can keep moving them. Click a sprite or drag across the area. Clicks and touches use scene coordinates measured from the top left.
 3. Rotate and try the same control. The scene keeps its state. **Stop** restores the idle view with the saved nodes.
-4. Choose **Test Stack in Simulator** to compare the same device and orientation. Compare at the same point in the animation. A script that moves a fixed distance per update travels faster at higher frame rates. Use the elapsed time passed to `frameUpdate` for motion that should keep a steady speed.
+4. Choose **Test Stack in Simulator** to compare the same device and orientation. Watch how far a sprite moves over several seconds. The preview and Simulator start independently, so they may show different positions at first.
 
 Standalone Mac and Apple TV export still flag sprite areas as unsupported.
+
+### Sprite speed
+
+Browse on Mac, Run in the preview and playback on iPhone and iPad target 60
+`frameUpdate` calls per active second. Keep your existing scripts. A sprite
+that moves one scene unit per call travels 60 units per second. A handler that
+uses `dt` receives 1/60 second per call. Rebuild older exported apps to include
+the updated player.
+
+At 30 redraws per second you’ll usually see two steps together. On a 120 Hz
+display you may see the same position twice. A counter inside `frameUpdate`
+counts script steps. SpriteKit’s FPS overlay counts redraws.
+
+Hype can catch up by eight steps after a short delay. Pausing a scene or
+suspending playback for half a second or more resets the clock. Long-running
+handlers can still slow motion. For a stopwatch, use `the milliseconds`.
+Native actions and physics keep their usual SpriteKit timing.
 
 ## Compare the same card in landscape
 
