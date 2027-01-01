@@ -2574,7 +2574,23 @@ the current spec. Otherwise an older draw can rewind the next step.
 
 Catch-up stops on navigation, pause, replacement, cancellation, error, a
 concurrent edit or exhaustion of the batch time budget. Ordinary sends and
-input handlers retain their arguments and progressive document publication.
+input handlers retain their arguments. Live scene events publish the result
+through the display owner. Other dispatches keep progressive publication.
+
+`TargetSpritePlayer` sends named keyboard and touch events through the
+existing scene route. Each event carries a `SpritePlaybackState` with held
+keys and a snapshot of dynamic or animated nodes. The interpreter reads
+simulation values when the corresponding model property is still unchanged.
+The desktop queues scene events through the previous editor result so a
+contact and the next frame do not apply competing snapshots.
+
+Nested commands and functions resolve against the current scene and see
+pending sprite edits. Explicit sends start at the recipient. Creating a
+named top-level sprite again reuses its identity and optionally changes
+its image. Give simultaneous sprites distinct names. `SceneBridge` compares
+the prior and current specs by node ID, attaches new nodes and leaves an
+unchanged body's motion and actions alone. Changes to joints, constraints
+and fields can still require a full rebuild.
 Scripts can measure wall time using `the milliseconds` or `milliseconds()`.
 The clock has the same epoch as `the seconds`.
 

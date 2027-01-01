@@ -85,6 +85,25 @@ Keep the sprite area on the card for iPhone and iPad. Preview draws the active s
 
 Standalone Mac and Apple TV export still flag sprite areas as unsupported.
 
+### Play a keyboard game
+
+Choose **Run** and select the controller icon at the lower right of the sprite
+area. The arrows, Space and P send the same keys as a keyboard. Hold an arrow
+for continuous input. Tap Space to start or jump if the script assigns it
+that role. P pauses only games that handle it. The chevron hides the controls.
+
+In landscape the controls can sit beside the playfield. When there is no room
+beside it, expanding the controls can reduce the playfield to leave a row
+underneath. Hide the controls to regain that space. The scene keeps its
+coordinates, current score and moving sprites. The idle preview shows the
+saved layout without the controls.
+
+Check the same action in each player. Try collecting a pickup while another
+sprite is moving. The pickup should disappear once and the moving sprite
+should keep its heading unless a collision or script changes it. For games
+with random positions, compare timers, scores and movement over the same
+interval. A screenshot taken just after launch can catch a different frame.
+
 ### Sprite speed
 
 Browse on Mac, Run in the preview and playback on iPhone and iPad target 60

@@ -25,6 +25,7 @@ final class HypeSKScene: SKScene {
     @MainActor weak var eventDelegate: SpriteEventDelegate?
     @MainActor var registry: NodeRegistry?
     private var converter: CoordinateConverter
+    @MainActor var heldKeys: Set<String> = []
     @MainActor var frameClock = SpriteFrameClock()
 
     @MainActor
@@ -95,6 +96,12 @@ final class HypeSKScene: SKScene {
 
     @MainActor
     override func update(_ currentTime: TimeInterval) {
+        if !heldKeys.isEmpty, view?.window?.isKeyWindow == false {
+            for key in heldKeys.sorted() {
+                eventDelegate?.spriteScene(self, didReceiveEvent: .keyUp(characters: key, keyCode: 0))
+            }
+            heldKeys.removeAll()
+        }
         eventDelegate?.spriteScene(self, didReceiveEvent: .frameUpdate(time: currentTime))
     }
 

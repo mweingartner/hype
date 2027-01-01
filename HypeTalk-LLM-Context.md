@@ -586,6 +586,14 @@ If a SpriteKit request needs input handling, use handlers like `keyDown`,
 `keyUp`, `beginContact`, or `endContact` to adjust physics state or actions
 instead of moving sprites by hand every frame.
 
+Use `keyIsDown("right")` for held movement and `keyDown` for single actions.
+The controller in Run and on mobile sends left, up, down, right, space and p.
+A scene can call its own handlers and functions. For named top-level sprites,
+repeating `create sprite` reuses the name. Use distinct names for simultaneous
+spawns. Use `set the image of sprite "runner" to "walk2"` to select a named
+image from the stack. `intersect(sprite "runner", sprite "pickup")` checks
+overlap of axis-aligned bounds. Use native contacts for physics shapes.
+
 **Keyboard-controlled physics sprite:**
 ```
 on keyDown

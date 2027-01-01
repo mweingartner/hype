@@ -879,19 +879,26 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
 
     public var body: some View {
         Group {
-            if preview && needsRuntime {
-                ZStack {
-                    Color.secondary.opacity(0.12)
-                    Text("\(part.partType.rawValue) · Run to view").font(.caption).lineLimit(2)
-                }
-            } else {
+            if part.partType == .spriteArea {
+                // The live surface and its input buttons have distinct labels.
                 content
+            } else {
+                Group {
+                    if preview && needsRuntime {
+                        ZStack {
+                            Color.secondary.opacity(0.12)
+                            Text("\(part.partType.rawValue) · Run to view").font(.caption).lineLimit(2)
+                        }
+                    } else {
+                        content
+                    }
+                }
+                .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
             }
         }
             .frame(width: max(0, width), height: max(0, height))
             .clipped()
             .contentShape(Rectangle())
-            .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
             .rotationEffect(.degrees(part.rotation))
             .offset(x: left, y: top)
             .opacity(part.visible ? 1 : 0)

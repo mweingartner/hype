@@ -23,9 +23,8 @@ struct TargetSpriteAreaView: View {
            scene.size.width > 0, scene.size.height > 0 {
             let fitted = Self.projection(scene, in: size)
             content(fitted.scene, area: area, viewport: fitted.size)
-                .frame(width: fitted.size.width, height: fitted.size.height)
-                .clipped()
                 .frame(width: max(0, size.width), height: max(0, size.height))
+                .clipped()
                 .background(part.transparentBackground ? Color.clear : Color(SceneBridge.color(from: scene.backgroundColor)))
         } else if !part.transparentBackground {
             Color.gray
@@ -50,10 +49,14 @@ struct TargetSpriteAreaView: View {
                 message: "frameUpdate", targetId: route.targetId, document: document,
                 currentCardId: surface.cardId, scriptContext: route.context
             )
-            TargetLiveSpriteView(
+            let usesKeyboard = part.enabled && (MessageDispatcher().hasHandler(
+                message: "keyDown", targetId: route.targetId, document: document,
+                currentCardId: surface.cardId, scriptContext: route.context
+            ) || scene.script.localizedCaseInsensitiveContains("keyIsDown("))
+            TargetSpritePlayer(model: TargetLiveSpriteView(
                 cardId: surface.cardId, part: part, sceneId: entry.id, spec: scene,
                 repository: document.assetRepository, hasFrameHandler: hasFrameHandler, dispatch: dispatch
-            )
+            ), usesKeyboard: usesKeyboard, area: size, viewport: viewport)
             .id(entry.id)
             .id(surface.cardId)
         } else {
@@ -63,6 +66,7 @@ struct TargetSpriteAreaView: View {
                 size: viewport, scale: surface?.scale ?? 1
             ) {
                 Image(decorative: image, scale: 1).resizable()
+                    .frame(width: viewport.width, height: viewport.height)
             } else {
                 Text("Sprite preview unavailable").font(.caption)
             }

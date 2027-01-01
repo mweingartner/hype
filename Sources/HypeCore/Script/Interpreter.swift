@@ -561,6 +561,17 @@ private final class SpriteAreaMutationBatch: @unchecked Sendable {
             document.parts[partIndex].setSpriteAreaSpec(entry.spec)
         }
     }
+
+    /// Write pending changes into `document` and forget the cache. Called
+    /// around nested dispatches (handler calls, `send`): the callee must
+    /// see the caller's pending sprite changes, and afterwards the caller
+    /// must re-read the callee's result instead of flushing its stale
+    /// cached spec over it (which silently discarded every sprite change
+    /// made by a called handler, e.g. `showBanner` or `placePlayer`).
+    func flushAndReset(to document: inout HypeDocument) {
+        flush(to: &document)
+        entries.removeAll()
+    }
 }
 
 private enum SpriteAreaMutationScope {
@@ -1151,6 +1162,7 @@ public struct Interpreter: Sendable {
         }
 
         document.scriptGlobals = env.globals
+        SpriteAreaMutationScope.current?.flushAndReset(to: &document)
         let result = await dispatcher.dispatchAsync(
             message: name,
             params: args,
@@ -1254,6 +1266,9 @@ public struct Interpreter: Sendable {
 
         var callDocument = document
         callDocument.scriptGlobals = env.globals
+        // Let the function see the caller's pending sprite changes. (A
+        // function's document changes are not kept — only globals.)
+        SpriteAreaMutationScope.current?.flush(to: &callDocument)
         let result = await dispatcher.dispatchAsync(
             message: name,
             params: args,
@@ -1662,11 +1677,14 @@ public struct Interpreter: Sendable {
                             document: document,
                             currentCardId: context.currentCardId
                         ) {
-                            _ = mutateActiveScene(partIndex: location.partIndex, document: &document) { spec in
-                                _ = spec.updateNode(id: location.node.id) { node in
-                                    applyNodePropertySet(property: property, value: value, to: &node)
-                                }
-                            }
+                            try applySpriteNodeProperty(
+                                property: property,
+                                value: value,
+                                partIndex: location.partIndex,
+                                nodeId: location.node.id,
+                                document: &document,
+                                handler: handler
+                            )
                             handledAsNode = true
                         }
                     }
@@ -1865,11 +1883,14 @@ public struct Interpreter: Sendable {
                         )
                     } else if let spriteTarget = locateSpriteTarget(id: context.targetId, document: document, currentCardId: context.currentCardId) {
                         if let nodeId = spriteTarget.nodeId {
-                            _ = mutateActiveScene(partIndex: spriteTarget.partIndex, document: &document) { spec in
-                                _ = spec.updateNode(id: nodeId) { node in
-                                    applyNodePropertySet(property: property, value: value, to: &node)
-                                }
-                            }
+                            try applySpriteNodeProperty(
+                                property: property,
+                                value: value,
+                                partIndex: spriteTarget.partIndex,
+                                nodeId: nodeId,
+                                document: &document,
+                                handler: handler
+                            )
                         } else {
                             _ = mutateActiveScene(partIndex: spriteTarget.partIndex, document: &document) { scene in
                                 switch property.lowercased() {
@@ -2776,6 +2797,21 @@ public struct Interpreter: Sendable {
             }
             env.deferNextSelfSend = false
 
+            // An explicit send starts at the recipient, not the sender's
+            // synthetic scene hierarchy. Self sends retain the current route.
+            var recipient = targetID == context.targetId ? context.scriptContext : nil
+            if recipient == nil,
+               let target = locateSpriteTarget(id: targetID, document: document, currentCardId: context.currentCardId),
+               let scene = activeScene(partIndex: target.partIndex, document: document) {
+                let partId = document.parts[target.partIndex].id
+                recipient = ScriptDispatchContext.sprite(
+                    partId: partId, sceneId: target.sceneId, scene: scene, nodeId: target.nodeId
+                ).context
+                if let origin = context.scriptContext, origin.hierarchyPrefix.last == partId {
+                    recipient?.playback = origin.playback
+                }
+            }
+            SpriteAreaMutationScope.current?.flushAndReset(to: &document)
             let result = await MessageDispatcher().dispatchAsync(
                 message: sentName,
                 params: sentParams,
@@ -2791,7 +2827,7 @@ public struct Interpreter: Sendable {
                 appScript: context.appScript,
                 mouseX: context.mouseX,
                 mouseY: context.mouseY,
-                scriptContext: context.scriptContext,
+                scriptContext: recipient,
                 runtimeProvider: context.runtimeProvider,
                 nestedSendDepth: context.nestedSendDepth + 1,
                 fileProvider: context.fileProvider
@@ -3532,6 +3568,15 @@ public struct Interpreter: Sendable {
             }()
             if let idx = partIndex {
                 _ = mutateActiveScene(partIndex: idx, document: &document) { spec in
+                    // Level setup can run again on restart. Reuse the named
+                    // top-level sprite so a pickup cannot leave a second copy.
+                    if parentGroupName == nil, !name.isEmpty,
+                       let existing = spec.nodes.firstIndex(where: {
+                           $0.nodeType == .sprite && $0.name.lowercased() == name.lowercased()
+                       }) {
+                        if let spriteAsset { spec.nodes[existing].assetRef = spriteAsset.assetRef }
+                        return
+                    }
                     var newNode = HypeNodeSpec(name: name, nodeType: .sprite)
                     if let spriteAsset {
                         newNode.assetRef = spriteAsset.assetRef
@@ -3629,8 +3674,9 @@ public struct Interpreter: Sendable {
                     _ = mutateActiveScene(partIndex: location.partIndex, document: &document) { spec in
                         _ = spec.updateNode(id: location.node.id) { node in
                             if node.physicsBody == nil { node.physicsBody = PhysicsBodySpec() }
-                            let curVx = node.physicsBody?.velocityX ?? 0
-                            let curVy = node.physicsBody?.velocityY ?? 0
+                            let current = context.scriptContext?.playback.reading(node) ?? node
+                            let curVx = current.physicsBody?.velocityX ?? 0
+                            let curVy = current.physicsBody?.velocityY ?? 0
                             node.physicsBody?.velocityX = curVx + comps[0]
                             node.physicsBody?.velocityY = curVy + comps[1]
                         }
@@ -3663,11 +3709,14 @@ public struct Interpreter: Sendable {
             let nodeName = try await evaluate(nodeExpr, env: &env, document: document, context: context)
             let value = try await evaluate(valueExpr, env: &env, document: document, context: context)
             if let location = nodeLocation(named: nodeName, document: document, currentCardId: context.currentCardId) {
-                _ = mutateActiveScene(partIndex: location.partIndex, document: &document) { spec in
-                    _ = spec.updateNode(id: location.node.id) { node in
-                        applyNodePropertySet(property: property, value: value, to: &node)
-                    }
-                }
+                try applySpriteNodeProperty(
+                    property: property,
+                    value: value,
+                    partIndex: location.partIndex,
+                    nodeId: location.node.id,
+                    document: &document,
+                    handler: handler
+                )
             }
 
         case .createTileMap(let nameExpr, let colsExpr, let rowsExpr, let tileSizeExpr, let tilesetExpr):
@@ -5000,6 +5049,17 @@ public struct Interpreter: Sendable {
         context: ExecutionContext
     ) async throws -> Value {
         switch name.lowercased() {
+        case "keyisdown":
+            guard let key = args.first else { return "false" }
+            return context.scriptContext?.playback.heldKeys.contains(key == " " ? "space" : key.lowercased()) == true ? "true" : "false"
+        case "intersect":
+            // Sprite references evaluate to UUIDs. Use the active mutation
+            // batch so collision checks see earlier movement in this step.
+            guard args.count == 2,
+                  let a = spriteBounds(args[0], document: document, context: context),
+                  let b = spriteBounds(args[1], document: document, context: context)
+            else { return "false" }
+            return a.intersects(b) && !a.intersection(b).isEmpty ? "true" : "false"
         case "length":
             return String(args.first?.count ?? 0)
         case "offset":
@@ -5641,7 +5701,7 @@ public struct Interpreter: Sendable {
                 document: document,
                 currentCardId: context.currentCardId
             ) {
-                return nodePropertyValue(location.node, property: lower)
+                return nodePropertyValue(context.scriptContext?.playback.reading(location.node) ?? location.node, property: lower)
             }
             // Don't return "" — fall through to try as a card-level Part
         }
@@ -5881,7 +5941,7 @@ public struct Interpreter: Sendable {
             if let nodeId = spriteTarget.nodeId,
                let scene = activeScene(partIndex: spriteTarget.partIndex, document: document),
                let node = scene.node(id: nodeId) {
-                return nodePropertyValue(node, property: lower)
+                return nodePropertyValue(context.scriptContext?.playback.reading(node) ?? node, property: lower)
             }
             if let scene = activeScene(partIndex: spriteTarget.partIndex, document: document) {
                 switch lower {
@@ -9618,9 +9678,68 @@ public struct Interpreter: Sendable {
         }
     }
 
+    private func spriteBounds(_ id: String, document: HypeDocument, context: ExecutionContext) -> CGRect? {
+        guard let uuid = UUID(uuidString: id) else { return nil }
+        for index in spriteAreaPartIndices(document: document, currentCardId: context.currentCardId) {
+            guard let model = activeScene(partIndex: index, document: document)?.node(id: uuid) else { continue }
+            let node = context.scriptContext?.playback.reading(model) ?? model
+            let size = effectiveNodeSize(node)
+            let width = size.width * abs(node.xScale), height = size.height * abs(node.yScale)
+            return CGRect(x: node.position.x - width / 2, y: node.position.y - height / 2,
+                          width: width, height: height)
+        }
+        return nil
+    }
+
+    private func applySpriteNodeProperty(
+        property: String,
+        value: Value,
+        partIndex: Int,
+        nodeId: UUID,
+        document: inout HypeDocument,
+        handler: Handler
+    ) throws {
+        let lowered = property.lowercased()
+        if ["image", "texture", "asset", "imagename", "costume"].contains(lowered) {
+            // `set the image of sprite "hero" to "hero_walk_2"` — swap
+            // the texture at runtime (animation frames, facing, power-up
+            // looks). An unknown asset is a reported error, never a
+            // silent no-op; empty clears the texture.
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            var newRef: AssetRef?
+            var assetSize: SizeSpec?
+            if !trimmed.isEmpty {
+                guard let asset = document.assetRepository.asset(byName: trimmed),
+                      [.imageTexture, .spriteSheet, .tileSet].contains(asset.kind) else {
+                    throw ScriptError(
+                        message: "No image asset named \"\(trimmed)\" in the Asset Repository",
+                        line: handler.line,
+                        handler: handler.name
+                    )
+                }
+                newRef = document.assetRepository.assetRef(for: asset)
+                assetSize = SizeSpec(width: Double(asset.width), height: Double(asset.height))
+            }
+            _ = mutateActiveScene(partIndex: partIndex, document: &document) { spec in
+                _ = spec.updateNode(id: nodeId) { node in
+                    node.assetRef = newRef
+                    if node.size == nil, let assetSize { node.size = assetSize }
+                }
+            }
+            return
+        }
+        _ = mutateActiveScene(partIndex: partIndex, document: &document) { spec in
+            _ = spec.updateNode(id: nodeId) { node in
+                applyNodePropertySet(property: property, value: value, to: &node)
+            }
+        }
+    }
+
     private func nodePropertyValue(_ node: HypeNodeSpec, property: String) -> Value {
         switch property.lowercased() {
         case "name":        return node.name
+        case "image", "texture", "asset", "imagename", "costume":
+            return node.assetRef?.name ?? ""
         case "loc", "location", "position":
             return "\(formatNumber(node.position.x)),\(formatNumber(node.position.y))"
         case "left", "left_pos":

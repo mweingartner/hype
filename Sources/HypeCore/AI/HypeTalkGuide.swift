@@ -1067,6 +1067,12 @@ public enum HypeTalkGuide {
         Hype targets 60 `frameUpdate` calls per active second. The optional
         `dt` parameter is 1/60 second. Several steps can share a redraw.
         Keep existing per-step increments. Do not scale them by the display rate.
+        Use keyIsDown("right") for held movement and keyDown for single presses.
+        Run and mobile players offer arrows, Space and P for keyboard scenes.
+        intersect(sprite "runner", sprite "goal") checks axis-aligned bounds in
+        scene coordinates. Use beginContact for native physics contacts.
+        Change an existing sprite with set the image of sprite "runner" to "walk2"
+        using a named image in the stack. Use unique names for concurrent spawns.
 
             on frameUpdate
               put the loc of sprite "enemy" into pos

@@ -508,7 +508,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         var mouseY: Double
         var scriptContext: ScriptDispatchContext?
         var completion: CheckedContinuation<ExecutionResult, Never>?
-        var frames: (partId: UUID, count: Int)?
+        var frames: (partId: UUID, count: Int, playback: SpritePlaybackState)?
     }
 
     private struct RunningDispatch {
@@ -517,7 +517,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         var targetId: UUID
         var currentCardId: UUID
         var startedAt: Date
-        var isSpriteFrame: Bool
+        var presentedByScene: Bool
         var reportedActivity = false
     }
 
@@ -689,7 +689,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
     /// Only display-driven updates use this path. An explicit script send,
     /// lifecycle event or input event remains a single ordinary message.
     package func dispatchSpriteFrames(
-        _ steps: Int, partId: UUID, sceneId: UUID, cardId: UUID, position: PointSpec
+        _ steps: Int, partId: UUID, sceneId: UUID, cardId: UUID, position: PointSpec, playback: SpritePlaybackState = .init()
     ) async -> ExecutionResult {
         guard steps > 0 else { return ExecutionResult(status: .passed) }
         return await withCheckedContinuation { continuation in
@@ -697,7 +697,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 message: "frameUpdate", params: [String(SpriteFrameClock.interval)],
                 targetId: sceneId, currentCardId: cardId, mouseX: position.x, mouseY: position.y,
                 scriptContext: nil, completion: continuation,
-                frames: (partId, min(steps, SpriteFrameClock.maxSteps))
+                frames: (partId, min(steps, SpriteFrameClock.maxSteps), playback)
             ))
             if !isProcessing { Task { await self.processQueue() } }
         }
@@ -916,7 +916,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
     public func publishDocument(_ updatedDocument: HypeDocument) async {
         // Present the completed frame once, never a partially updated scene
         // for each "set the loc" in the same loop.
-        guard currentRunningDispatch?.isSpriteFrame != true else { return }
+        guard currentRunningDispatch?.presentedByScene != true else { return }
         document = updatedDocument
         let stackId = updatedDocument.stack.id
         await MainActor.run {
@@ -1513,7 +1513,8 @@ public actor StackRuntime: ScriptRuntimeProviding {
             guard let part = snapshot.part(byId: frames.partId), part.visible,
                   let entry = part.spriteAreaSpecModel?.activeSceneEntry,
                   entry.id == item.targetId, !entry.scene.isPaused else { break }
-            let route = ScriptDispatchContext.sprite(partId: part.id, sceneId: entry.id, scene: entry.scene)
+            var route = ScriptDispatchContext.sprite(partId: part.id, sceneId: entry.id, scene: entry.scene)
+            route.context.playback = frames.playback
             var next = await dispatch(item, on: snapshot, context: route.context)
             if next.modifiedDocument == nil { next.modifiedDocument = result.modifiedDocument }
             result = next
@@ -1568,19 +1569,19 @@ public actor StackRuntime: ScriptRuntimeProviding {
                     }
                     break
                 }
+                let sceneOwned = item.frames != nil || (item.scriptContext?.presentedByScene == true && item.completion != nil)
                 currentRunningDispatch = RunningDispatch(
                     id: item.id,
                     message: item.message,
                     targetId: item.targetId,
                     currentCardId: item.currentCardId,
                     startedAt: Date(),
-                    isSpriteFrame: item.frames != nil
+                    presentedByScene: sceneOwned
                 )
-                let isFrame = item.frames != nil
                 // Keep Stop available for a stalled handler without making
                 // the editor resync the stack twice per ordinary frame.
                 var activity: Task<Void, Never>?
-                if isFrame {
+                if sceneOwned {
                     activity = Task {
                         try? await Task.sleep(for: .milliseconds(150))
                         guard !Task.isCancelled, currentRunningDispatch?.id == item.id else { return }
@@ -1601,16 +1602,16 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 let reported = currentRunningDispatch?.reportedActivity == true
                 currentScriptTask = nil
                 currentRunningDispatch = nil
-                if !isFrame || reported { postStatusChange() }
-                // The display owner consumes the frame result directly. Posting
+                if !sceneOwned || reported { postStatusChange() }
+                // The display owner consumes the scene result directly. Posting
                 // it again would make the editor sync a second snapshot back.
                 let appliedResult = apply(
                     result: result,
                     baseDocument: baseDocument,
-                    baseUnchanged: isFrame && revision == documentRevision,
-                    postsDocumentChange: !isFrame && batch.count == 1
+                    baseUnchanged: sceneOwned && revision == documentRevision,
+                    postsDocumentChange: !sceneOwned && batch.count == 1
                 )
-                batchDocumentChanged = (!isFrame && appliedResult.documentChanged) || batchDocumentChanged
+                batchDocumentChanged = (!sceneOwned && appliedResult.documentChanged) || batchDocumentChanged
                 item.completion?.resume(returning: appliedResult.result)
             }
             cancellationRequested = false

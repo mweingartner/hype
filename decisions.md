@@ -40,6 +40,7 @@ document semantics.
 - Persist AudioKit-backed music as declarative patterns/tracks/assets in the stack; reconstruct `AudioEngine`, samplers, players, and playback tasks at runtime through providers.
 - Keep `SceneSpec` and `SpriteAreaSpec` as the source of truth for SpriteKit content; `SceneBridge` projects specs into live SpriteKit nodes.
 - On iPhone and iPad, rotation keeps a running sprite scene alive. Scope initial scene messages to the presentation of a card, part and active scene. Idle Device Preview shows the saved scene with actions, simulation, scripts and media idle.
+- Keep held keys and simulated movement local to the presented sprite scene. A running keyboard scene can expose a collapsible controller in Run and on mobile. Deliver press and release separately. Preserve existing bodies, velocities and actions when another node changes. Keep this state out of saved scene definitions.
 - Target 60 scheduled `frameUpdate` calls per active second on Mac, iPhone and iPad. Each call represents 1/60 second. Preserve existing fixed-increment and elapsed-time scripts, bound catch-up after delays and keep native SpriteKit playback on its own clock.
 - Route HypeTalk through `MessageDispatcher`, `Interpreter`, and `StackRuntime` rather than bypassing the message hierarchy.
 - Preserve HyperCard-style message pass-up: part -> card -> background -> active stack -> used stack scripts -> app, and scene/node -> sprite area -> card -> background -> active stack -> used stack scripts -> app.

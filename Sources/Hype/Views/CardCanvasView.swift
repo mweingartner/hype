@@ -1529,6 +1529,31 @@ struct CardCanvasView: NSViewRepresentable {
             return components.url
         }
 
+        // A frame, contact and key can arrive before the previous result has
+        // reached the editor. Take the next snapshot only after applying it.
+        private var lastSpriteDispatch: Task<Void, Never>?
+
+        private func enqueueSpriteDispatch(
+            cardId: UUID, completion: (@MainActor () -> Void)?,
+            work: @escaping @MainActor (StackRuntime) async -> ExecutionResult
+        ) {
+            let previous = lastSpriteDispatch
+            let stackId = parent.document.document.stack.id
+            lastSpriteDispatch = Task { @MainActor [weak self] in
+                defer { completion?() }
+                await previous?.value
+                guard let self, self.parent.currentCardId == cardId,
+                      self.parent.document.document.stack.id == stackId else { return }
+                let runtime = await StackRuntimeRegistry.shared.runtime(
+                    for: self.parent.document.document, configuration: self.runtimeConfiguration()
+                )
+                let result = await work(runtime)
+                guard self.parent.currentCardId == cardId,
+                      self.parent.document.document.stack.id == stackId else { return }
+                self.applyDispatchResult(result)
+            }
+        }
+
         private func dispatchThroughRuntime(
             message: String,
             params: [Value],
@@ -1540,6 +1565,17 @@ struct CardCanvasView: NSViewRepresentable {
             preservingLiveControlValueFor preservedControlPartId: UUID? = nil,
             completion: (@MainActor () -> Void)? = nil
         ) {
+            if var route = scriptContext, let partId = route.hierarchyPrefix.last {
+                route.playback = nsView?.spritePlayback(partId: partId) ?? .init()
+                route.presentedByScene = true
+                enqueueSpriteDispatch(cardId: currentCardId, completion: completion) { runtime in
+                    await runtime.dispatchAndWait(
+                        message, params: params, targetId: targetId, currentCardId: currentCardId,
+                        mouseX: mouseX, mouseY: mouseY, scriptContext: route
+                    )
+                }
+                return
+            }
             // In browse mode, fold live SKNode state (positions/velocities updated
             // by physics) into the snapshot before it crosses to the runtime actor,
             // so HypeTalk property reads see physically-accurate values rather than
@@ -1574,15 +1610,12 @@ struct CardCanvasView: NSViewRepresentable {
         func dispatchSpriteFrames(_ steps: Int, partId: UUID, sceneId: UUID, position: PointSpec,
                                   completion: @escaping @MainActor () -> Void) {
             let cardId = parent.currentCardId
-            let snapshot = nsView?.liveAccurateSnapshot() ?? parent.document.document
-            let config = runtimeConfiguration()
-            Task { @MainActor in
-                defer { completion() }
-                let runtime = await StackRuntimeRegistry.shared.runtime(for: snapshot, configuration: config)
-                let result = await runtime.dispatchSpriteFrames(
-                    steps, partId: partId, sceneId: sceneId, cardId: cardId, position: position
+            let playback = nsView?.spritePlayback(partId: partId) ?? .init()
+            enqueueSpriteDispatch(cardId: cardId, completion: completion) { runtime in
+                await runtime.dispatchSpriteFrames(
+                    steps, partId: partId, sceneId: sceneId, cardId: cardId, position: position,
+                    playback: playback
                 )
-                self.applyDispatchResult(result)
             }
         }
 
@@ -2242,6 +2275,16 @@ class CardCanvasNSView: NSView {
 
     // Active SKViews for spriteArea parts (keyed by part ID)
     private var spriteViews: [UUID: SKView] = [:]
+    fileprivate func spritePlayback(partId: UUID) -> SpritePlaybackState {
+        guard let scene = spriteScenes[partId] else { return .init() }
+        var playback = SpritePlaybackState(heldKeys: scene.heldKeys)
+        if let registry = scene.registry, let part = document.part(byId: partId),
+           loadedSceneSpecs[partId] == part.sceneSpec, let spec = part.activeSceneSpec {
+            playback.capture(spec, registry: registry)
+        }
+        return playback
+    }
+
     private var spriteScenes: [UUID: HypeSKScene] = [:]
     private var spriteBridges: [UUID: SceneBridge] = [:]
     private var loadedSceneSpecs: [UUID: String] = [:]
@@ -7044,15 +7087,14 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 coordinator?.dispatchMessage("mouseWithin", to: partId, mouseX: pos.x, mouseY: pos.y)
             }
         case .keyDown(let characters, _):
+            scene.heldKeys.insert(characters.lowercased())
             if let payload = spriteDispatchContext(for: partId) {
                 coordinator?.dispatchMessage("keyDown", to: payload.targetId, params: [characters], scriptContext: payload.context)
             } else {
                 coordinator?.dispatchMessage("keyDown", to: partId, params: [characters])
             }
-            if !characters.isEmpty {
-                coordinator?.dispatchMessageToCard("keyDown", params: [characters])
-            }
         case .keyUp(let characters, _):
+            scene.heldKeys.remove(characters.lowercased())
             if let payload = spriteDispatchContext(for: partId) {
                 coordinator?.dispatchMessage("keyUp", to: payload.targetId, params: [characters], scriptContext: payload.context)
             } else {
@@ -7089,7 +7131,8 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 coordinator?.dispatchMessage("endContact", to: payload.targetId, params: [nodeNames[nodeA] ?? ""], scriptContext: payload.context)
             }
         case .frameUpdate(let time):
-            guard effectiveMouseToolState.category == .browse, activeFieldEditor == nil, !scene.isPaused else {
+            guard effectiveMouseToolState.category == .browse, activeFieldEditor == nil, !scene.isPaused,
+                  !pendingSceneLoads.contains(where: { $0.partId == partId }) else {
                 scene.frameClock = SpriteFrameClock()
                 return
             }
