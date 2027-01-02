@@ -293,9 +293,11 @@ remains in effect. HypeCore, exported runtimes and the CLI have no updater.
 
 `script/build_and_run.sh` reads `VERSION`, embeds Sparkle and its helpers,
 signs nested code before the app and checks the assembled bundle.
-`scripts/release-mac.sh` prepares a notarized ZIP and a signed appcast for
-the [stable GitHub release](docs/mac-app-updates.md). The latest-release URL
-serves the feed. Each download URL names a particular version.
+`scripts/release-mac.sh` publishes the [stable GitHub release](docs/mac-app-updates.md).
+The latest-release URL serves a signed feed pointing to the versioned ZIP.
+After feed generation, the packager puts the same stapled app in a read-only
+DMG for first installation. The image has its own Developer ID signature and
+notarization ticket. Both formats must pass verification before publication.
 
 ### 1.2 The big picture in one diagram
 

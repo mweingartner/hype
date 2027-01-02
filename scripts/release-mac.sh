@@ -14,12 +14,13 @@ version="$(cat VERSION)"
 tag="v$version"
 url="https://github.com/$repo/releases"
 archive="Hype-$version.zip"
+dmg="Hype-$version.dmg"
 out="dist/$tag"
 app=dist/Hype.app
 tools=.build/artifacts/sparkle/Sparkle/bin
 
 [[ "${HYPE_CODESIGN_IDENTITY:-}" == "Developer ID Application: "* ]] || fail "Set HYPE_CODESIGN_IDENTITY to your Developer ID Application certificate name."
-[[ -n "${HYPE_NOTARY_PROFILE:-}" ]] || fail "Set HYPE_NOTARY_PROFILE to a notarytool Keychain profile."
+command -v uvx >/dev/null || fail "Install uv for the disk image builder."
 [[ ! -e "$out" ]] || fail "Move the previous $out aside before preparing this version again."
 [[ -z "$(git status --porcelain)" ]] || fail "Use a clean checkout with committed release files."
 commit="$(git rev-parse HEAD)"
@@ -40,9 +41,14 @@ HYPE_SKIP_CODESIGN=0 HYPE_BUILD_CONFIGURATION=release script/build_and_run.sh --
 
 work="$(mktemp -d "$PWD/dist/.release.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
-ditto -c -k --sequesterRsrc --keepParent "$app" "$work/submission.zip"
-xcrun notarytool submit "$work/submission.zip" --keychain-profile "$HYPE_NOTARY_PROFILE" --wait
-xcrun stapler staple "$app"
+if [[ -n "${HYPE_NOTARY_PROFILE:-}" ]]; then
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$work/submission.zip"
+  xcrun notarytool submit "$work/submission.zip" --keychain-profile "$HYPE_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$app"
+else
+  scripts/notarize-xcode.sh "$app" "$work/app"
+  app="$work/app/notarized/Hype.app"
+fi
 xcrun stapler validate "$app"
 spctl --assess --type execute "$app"
 
@@ -64,11 +70,30 @@ field() { xmllint --nonet --xpath "string($1)" "$feed"; }
 [[ "$(field '/rss/channel/item/enclosure/@length')" == "$(stat -f %z "$stage/$archive")" ]] || fail "Wrong archive length."
 signature="$(field '/rss/channel/item/enclosure/@*[local-name()="edSignature"]')"
 "$tools/sign_update" --account "$account" --verify "$stage/$archive" "$signature"
-(cd "$stage" && shasum -a 256 "$archive" > "$archive.sha256")
+# Sparkle scans the staging directory. Only add the installer after verifying
+# the ZIP enclosure so the DMG can never displace the update payload.
+scripts/create-dmg.sh "$app" "$stage/$dmg"
+if [[ -n "${HYPE_NOTARY_PROFILE:-}" ]]; then
+  xcrun notarytool submit "$stage/$dmg" --keychain-profile "$HYPE_NOTARY_PROFILE" --wait
+else
+  scripts/notarize-xcode.sh "$app" "$work/image" "$stage/$dmg"
+fi
+xcrun stapler staple "$stage/$dmg"
+scripts/verify-dmg.sh "$stage/$dmg" "$stage/$archive"
+for file in "$archive" "$dmg"; do
+  (cd "$stage" && shasum -a 256 "$file" > "$file.sha256")
+done
 mv "$stage" "$out"
 echo "Verified $tag release assets in $out"
 
 if [[ "${2:-}" == --publish ]]; then
+  # Present the installer first on GitHub. Keep Sparkle's signed notes intact.
+  {
+    printf '[Download Hype %s for Mac](%s/download/%s/%s)\n\n' "$version" "$url" "$tag" "$dmg"
+    printf 'Open the disk image and drag Hype to Applications.\n\n'
+    cat "$out/Hype-$version.md"
+  } > "$work/github.md"
   gh release create "$tag" --repo "$repo" --verify-tag --latest --title "Hype $version" \
-    --notes-file "$out/Hype-$version.md" "$out/$archive" "$out/$archive.sha256" "$out/appcast.xml"
+    --notes-file "$work/github.md" "$out/$dmg" "$out/$dmg.sha256" \
+    "$out/$archive" "$out/$archive.sha256" "$out/appcast.xml"
 fi

@@ -48,7 +48,7 @@ document semantics.
 
 - Keep updates in the bundled Mac editor. Manual checks remain available when daily checks are off. Background downloads and installation on normal quit require opt-in. Preserve AppKit document handling when the user chooses to restart.
 - Use the [signed stable release feed](docs/mac-app-updates.md) for `com.hype.app`. Require the matching bundle identifier and signed archive before extraction. Keep signature checks in force indefinitely and disable package updates and system profiling.
-- Keep the Sparkle private key in the maintainer’s Keychain. Each published stable version must increase and include the matching signed feed and notarized app archive.
+- Keep the Sparkle private key in the maintainer’s Keychain. Each stable version must increase. Ship the same signed and notarized app in a drag-to-Applications DMG and a ZIP. Sign and notarize the disk image separately. Keep the signed feed pointed at the ZIP and publish checksums for both downloads.
 
 ## HypeTalk Behavior Guardrails
 
