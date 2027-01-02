@@ -6,6 +6,24 @@ and SpriteKit canvas, a HyperTalk-style language called HypeTalk, SQLite-backed
 documents, and local-first AI-assisted authoring. Hype preserves HyperCard's
 approachable authoring model; it is not a classic HyperCard runtime emulator.
 
+## Install Hype on Mac
+
+The signed and notarized download runs on **Apple silicon Macs with macOS 15
+or later**. You can install it without Xcode or Git.
+
+1. Open the [latest GitHub release](https://github.com/mweingartner/hype/releases/latest)
+   and download the **.dmg** file under **Assets**.
+2. Quit Hype if it’s open. Double-click the disk image and drag **Hype** to
+   **Applications**. If you’re upgrading an older copy, choose **Replace** when prompted.
+3. Eject the Hype disk image in Finder, then open **Hype** from **Applications**.
+
+Hype checks for updates daily. Choose **Hype → Check for Updates…** to check
+now, or open **Hype → Settings → Updates** to download updates automatically
+and install them when you quit. If your copy has no update command, install
+the DMG once to enable future updates.
+
+[See the installer and update settings](docs/mac-app-updates.md#install-hype)
+
 ## Highlights
 
 - **Visual stack authoring:** compose cards from buttons, fields, media,
@@ -26,9 +44,9 @@ approachable authoring model; it is not a classic HyperCard runtime emulator.
   targets, with capability checks that reflect each target's available parts
   and runtime services.
 
-## Quick start
+## Build from source
 
-### Requirements
+### Developer requirements
 
 - macOS 15 or later for the Hype authoring app
 - Swift 6 and the Apple developer tools required by `Package.swift`
@@ -49,20 +67,18 @@ swift build
 swift run Hype
 ```
 
-To build a signed local app bundle, install it at `/Applications/Hype.app`, and
-launch it, use the repository-supported deployment script:
+To install a local development build at `/Applications/Hype.app`, quit Hype
+first. These commands replace any installed copy and launch the new build.
 
 ```bash
 script/build_and_run.sh --deploy
 open -n /Applications/Hype.app
 ```
 
-The script stops a running Hype process, builds the package (optimized for
-`--deploy`, debug otherwise — the Built-in model decodes about three times
-slower in a debug build; override with `HYPE_BUILD_CONFIGURATION=debug|release`),
-assembles `dist/Hype.app`, signs it with a local development identity, and
-replaces the installed app. It may create and import a local development signing identity
-into the login keychain on first use.
+The deployment script builds an optimized `dist/Hype.app` by default and
+signs it with a local development identity. It may create and import that
+identity into the login keychain on first use. Set
+`HYPE_BUILD_CONFIGURATION=debug` for a debug build.
 
 ### Test
 

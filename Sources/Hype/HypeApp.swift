@@ -23,6 +23,7 @@ final class HypeAppDelegate: NSObject, NSApplicationDelegate {
         // Make the in-process MLX engine available to `HypeAIProvider.builtIn`.
         // Registration is cheap: no model loads until the provider is used.
         HypeMLXRuntime.registerEngine()
+        SoftwareUpdates.shared.start()
 
         // Halve the system tooltip delay. AppKit reads the
         // `NSInitialToolTipDelay` UserDefaults key when deciding
@@ -294,6 +295,7 @@ struct HypeApp: App {
                 Button("About Hype") {
                     HypeAboutPanel.show()
                 }
+                CheckForUpdatesButton()
             }
             CommandGroup(after: .newItem) {
                 Button("Import HyperCard Stack…") {
@@ -881,7 +883,7 @@ private struct HypeAboutView: View {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         switch (version?.isEmpty == false ? version : nil, build?.isEmpty == false ? build : nil) {
         case let (version?, build?):
-            return "Version \(version) (\(build))"
+            return version == build ? "Version \(version)" : "Version \(version) (\(build))"
         case let (version?, nil):
             return "Version \(version)"
         case let (nil, build?):
