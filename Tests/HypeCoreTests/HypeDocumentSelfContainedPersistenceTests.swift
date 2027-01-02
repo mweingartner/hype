@@ -276,6 +276,50 @@ struct HypeDocumentSelfContainedPersistenceTests {
         #expect(try documentValue("documentVersion", in: packageURL) == "1", "Migration runs on a temporary copy; the source package changes only when saved again.")
     }
 
+    @Test("v2 layout defaults migrate on a copy and v3 saves preserve the selected device")
+    func migrateDeviceLayout() throws {
+        let store = HypeSQLiteStackStore()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Layout-\(UUID()).hype")
+        defer { try? FileManager.default.removeItem(at: url) }
+        var original = try makePortableDocument()
+        original.stack.width = 915
+        try store.save(original, toPackageAt: url)
+        try executeSQLite("""
+            UPDATE document_values SET value_json = '2' WHERE key = 'documentVersion';
+            UPDATE stacks SET payload_json = json_remove(payload_json, '$.deploymentTargets.layoutPolicy');
+            """, in: url)
+        var manifest = try readManifest(at: url)
+        manifest.documentVersion = 2
+        try writeManifest(manifest, at: url)
+        var loaded = try store.load(fromPackageAt: url)
+        #expect(loaded.documentVersion == 3)
+        #expect(loaded.stack.width == 915)
+        #expect(loaded.stack.deploymentTargets.layoutPolicy == .fixed)
+        #expect(try documentValue("documentVersion", in: url) == "2")
+        #expect(try readManifest(at: url).documentVersion == 2)
+        loaded.stack.deploymentTargets = StackDeploymentTargets(
+            selectedPlatforms: [.iPhone], primaryPlatform: .iPhone,
+            designProfileId: "iphone-17-landscape", layoutPolicy: .adaptive
+        )
+        try store.save(loaded, toPackageAt: url)
+        let reopened = try store.load(fromPackageAt: url)
+        #expect(try readManifest(at: url).documentVersion == 3)
+        #expect(try documentValue("documentVersion", in: url) == "3")
+        #expect(reopened.stack.deploymentTargets.primaryProfile.id == "iphone-17-landscape")
+        #expect(reopened.stack.deploymentTargets.layoutPolicy == .adaptive)
+        try withSQLite(packageURL: url, flags: SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX) { db in
+            var query: OpaquePointer?
+            let sql = "SELECT profile_id, width, height, layout_policy FROM deployment_targets WHERE primary_target = 1"
+            try #require(sqlite3_prepare_v2(db, sql, -1, &query, nil) == SQLITE_OK)
+            defer { sqlite3_finalize(query) }
+            try #require(sqlite3_step(query) == SQLITE_ROW)
+            #expect(String(cString: sqlite3_column_text(query, 0)) == "iphone-17-landscape")
+            #expect(sqlite3_column_int(query, 1) == 874)
+            #expect(sqlite3_column_int(query, 2) == 402)
+            #expect(String(cString: sqlite3_column_text(query, 3)) == "adaptive")
+        }
+    }
+
     @Test("manifest checksum protects package integrity")
     func manifestChecksumProtectsPackageIntegrity() throws {
         let store = HypeSQLiteStackStore()

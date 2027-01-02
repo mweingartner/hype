@@ -6,10 +6,13 @@ struct SimulatorLaunchSheet: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var model: SimulatorLaunchViewModel
 
-    init(document: Binding<HypeDocumentWrapper>) {
+    init(document: Binding<HypeDocumentWrapper>, preview: HypeDeviceProfile? = nil) {
         self._document = document
-        let targets = document.wrappedValue.document.stack.deploymentTargets.selectedPlatforms
-        self._model = StateObject(wrappedValue: SimulatorLaunchViewModel(selectedTargets: targets))
+        let targets = document.wrappedValue.document.stack.deploymentTargets
+        self._model = StateObject(wrappedValue: SimulatorLaunchViewModel(
+            selectedTargets: targets.selectedPlatforms,
+            preferred: preview.flatMap { $0.platform == .macOS ? nil : $0 } ?? targets.primaryProfile
+        ))
     }
 
     var body: some View {
@@ -20,6 +23,18 @@ struct SimulatorLaunchSheet: View {
                 noTargetMessage
             } else {
                 selectors
+                if let profile = model.selectedProfile {
+                    Text("\(profile.displayName)  ·  \(profile.width) × \(profile.height) pt")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if profile.platform == .iPad {
+                        Text("iPad follows the simulator’s orientation. Use Rotate in Device Hub to match the preview.")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    LayoutIssueButton(document: document.document, profiles: [profile])
+                } else if model.canLaunch {
+                    Text("This simulator has no matching preview preset. Check the layout in Simulator.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 statusPanel
             }
 
@@ -155,10 +170,22 @@ private final class SimulatorLaunchViewModel: ObservableObject {
     private var refreshTask: Task<Void, Never>?
     private var launchTask: Task<Void, Never>?
 
-    init(selectedTargets: [HypeTargetPlatform]) {
+    private let preferred: HypeDeviceProfile
+
+    var selectedProfile: HypeDeviceProfile? {
+        guard let selectedDevice else { return nil }
+        if selectedDevice.platform == .tvOS { return HypeDeviceProfileCatalog.defaultProfile(for: .tvOS) }
+        let orientation: HypeTargetOrientation = preferred.platform == selectedDevice.platform ? preferred.orientation : .portrait
+        return HypeDeviceProfileCatalog.standardProfiles.first {
+            $0.platform == selectedDevice.platform && $0.deviceName == selectedDevice.name && $0.orientation == orientation
+        }
+    }
+
+    init(selectedTargets: [HypeTargetPlatform], preferred: HypeDeviceProfile) {
+        self.preferred = preferred
         let platforms = Self.simulatorPlatforms(from: selectedTargets)
         self.availablePlatforms = platforms
-        self.selectedPlatform = platforms.first
+        self.selectedPlatform = platforms.contains(preferred.platform) ? preferred.platform : platforms.first
     }
 
     deinit {
@@ -242,11 +269,18 @@ private final class SimulatorLaunchViewModel: ObservableObject {
                 let result = try await launcher.launch(
                     document: document,
                     platform: selectedPlatform,
-                    device: selectedDevice
+                    device: selectedDevice,
+                    orientation: self.selectedProfile?.orientation
                 )
                 guard !Task.isCancelled else { return }
                 self.lastResult = result
-                self.statusMessage = "Simulator launch complete."
+                if !result.simulatorUIOpened {
+                    self.statusMessage = "Running without a window. Open Device Hub or Simulator from Xcode and select \(selectedDevice.name)."
+                } else if selectedPlatform == .iPad {
+                    self.statusMessage = "iPad follows the simulator’s orientation. Use Rotate in Device Hub or Simulator to match the preview."
+                } else {
+                    self.statusMessage = "Simulator launch complete."
+                }
                 HypeLogger.shared.info(
                     "Launched simulator runtime \(result.manifest.bundleIdentifier) at \(result.appBundleURL.path).",
                     source: "SimulatorRuntimeLauncher"
@@ -271,7 +305,7 @@ private final class SimulatorLaunchViewModel: ObservableObject {
         }
         if let selectedPlatform {
             selectedDeviceID = HypeSimulatorRuntimeLauncher
-                .preferredDevice(from: devices, for: selectedPlatform)?
+                .preferredDevice(from: devices, for: selectedPlatform, matching: preferred)?
                 .udid ?? ""
         } else {
             selectedDeviceID = ""

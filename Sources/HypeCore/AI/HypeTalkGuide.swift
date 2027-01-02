@@ -248,7 +248,7 @@ public enum HypeTalkGuide {
           - **field (any style):** richText, enterKeyEnabled, lockText, dontWrap, wideMargins (SET-restricted to field; GET reads the stored value on any part)
           - **divider:** dividerOrientation (horizontal | vertical), dividerThickness (alias `thickness`, pixels, default 1), dividerColor (hex)
           - **spriteArea:** scaleMode, showsPhysics, showsFPS, showsNodeCount, sceneName (read-only — name of the active scene), sceneCount (read-only — number of scenes defined)
-        **Global properties:** the date, the time, the ticks, the seconds, the mouseLoc (returns "x,y"), the mouseH, the mouseV, the shiftKey, the optionKey, the commandKey, the version, the musicState, the musicPatterns, the musicInstruments, the appleMusicState, the appleMusicPosition, the appleMusicAuthorization, the appleMusicCapabilities.
+        **Global properties:** the date, the time, the ticks, the seconds, the milliseconds (Unix time in whole milliseconds), the mouseLoc (returns "x,y"), the mouseH, the mouseV, the shiftKey, the optionKey, the commandKey, the version, the musicState, the musicPatterns, the musicInstruments, the appleMusicState, the appleMusicPosition, the appleMusicAuthorization, the appleMusicCapabilities.
 
         ## System & lifecycle messages
 
@@ -1063,7 +1063,17 @@ public enum HypeTalkGuide {
             -- Top-level executable statements outside a handler are
             -- rejected.
 
-        **Nudge a sprite every frame (read-modify-write `the loc`):**
+        **Nudge a sprite each simulation step (read-modify-write `the loc`):**
+        Hype targets 60 `frameUpdate` calls per active second. The optional
+        `dt` parameter is 1/60 second. Several steps can share a redraw.
+        Keep existing per-step increments. Do not scale them by the display rate.
+        Use keyIsDown("right") for held movement and keyDown for single presses.
+        Run and mobile players offer arrows, Space and P for keyboard scenes.
+        intersect(sprite "runner", sprite "goal") checks axis-aligned bounds in
+        scene coordinates. Use beginContact for native physics contacts.
+        Change an existing sprite with set the image of sprite "runner" to "walk2"
+        using a named image in the stack. Use unique names for concurrent spawns.
+
             on frameUpdate
               put the loc of sprite "enemy" into pos
               put item 1 of pos into ex
@@ -1208,7 +1218,7 @@ public enum HypeTalkGuide {
 
         **System / lifecycle (no argument; can be called as `the X` too):**
             the date           the time          the long time     the English time
-            the ticks          the seconds
+            the ticks          the seconds          the milliseconds
             the version        the systemVersion the screenRect
             the diskSpace      the heapSpace     the stackSpace
             the mouseLoc       the mouseH        the mouseV
@@ -1328,7 +1338,7 @@ public enum HypeTalkGuide {
         - Use `global <name>` before reading or writing a shared variable inside a handler, or use a top-level `global name1, name2` prelude before all handlers. Globals persist across idle ticks and handler calls for the life of the stack session, so `on idle / global counter / add 1 to counter / end idle` actually increments `counter` over time.
         - Be explicit about async intent. Use `await ...` for one-shot async results you need immediately. Use `with message "handlerName"` for long-lived jobs, listeners, and streaming/network callbacks.
         - Treat sprite-area, scene, or sprite-node requests as SpriteKit scene authoring first, not generic part scripting.
-        - Target layouts: use get_hig_layout_guide/apply_hig_layout/validate_hig_layout/pin_part_to_safe_area; fix unsafe hit sizes, spacing, safe areas; layoutPolicy fixed/scaleToFit/stretchToFill.
+        - Target layouts: use get_hig_layout_guide/apply_hig_layout/validate_hig_layout/pin_part_to_safe_area; fix unsafe hit sizes, spacing, safe areas; layoutPolicy fixed/scaleToFit/stretchToFill/adaptive.
         - For SpriteKit motion/collisions, prefer native physics bodies, restitution, velocity, and actions. Do not simulate with `idle` / `frameUpdate` unless asked.
         - For SpriteKit input, use `keyDown`, `keyUp`, `beginContact`, or `endContact` instead of manually updating loc every frame.
         - `me` refers to the script-owning part: `the loc of me`, `set the rotation of me to 45`. Shapes support a `rotation` property (degrees clockwise).

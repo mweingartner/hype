@@ -41,6 +41,11 @@ public struct LayoutResolution: Sendable, Equatable {
     public var contentOffsetY: Double
     public var geometries: [UUID: PartResolvedGeometry]
 
+    /// Text stays proportional, even when the shape of a control stretches.
+    public var textScale: Double {
+        layoutPolicy == .adaptive ? 1 : min(contentScaleX, contentScaleY)
+    }
+
     public init(
         profile: HypeDeviceProfile,
         layoutPolicy: TargetLayoutPolicy = .fixed,
@@ -75,10 +80,8 @@ public struct LayoutResolution: Sendable, Equatable {
 /// Projects persisted card/background parts into a target-device coordinate
 /// space without storing live platform views.
 ///
-/// Today the resolver preserves absolute geometry and applies explicit
-/// `LayoutConstraint` values against the target profile's safe content area.
-/// Responsive variants can build on this type without changing the renderer or
-/// the persisted document's value-model boundary.
+/// Projection happens in safe-area coordinates. Explicit constraints win over
+/// every policy, and the safe origin is added exactly once, after solving.
 public struct LayoutResolver: Sendable {
     public init() {}
 
@@ -103,8 +106,40 @@ public struct LayoutResolver: Sendable {
             safeWidth: safeWidth,
             safeHeight: safeHeight
         )
-        let projectedParts = parts.map { part in
-            projectedPart(part, metrics: projection)
+        let metrics = HIGLayoutCatalog.metrics(for: profile)
+        let canvas = CGSize(width: sourceWidth, height: sourceHeight)
+        let safe = CGSize(width: safeWidth, height: safeHeight)
+        var artwork = AdaptiveArtwork()
+        if policy == .adaptive {
+            artwork.collect(parts, constraints: constraints, canvas: canvas, spacing: metrics.defaultSpacing)
+        }
+        let footprints = artwork.footprints(parts)
+        let projectedParts = footprints.map { part in
+            guard policy == .adaptive else { return projectedPart(part, metrics: projection) }
+            // Map the available travel of a part, not its center. Endpoints and
+            // centers remain aligned even when minimum tap sizes change.
+            var result = part
+            let interactive = HIGLayoutCatalog.isInteractive(part.partType)
+            let drawingScale = artwork.scale(for: part.id, canvas: canvas, safe: safe)
+            func axis(_ origin: Double, _ length: Double, _ source: Double,
+                      _ target: Double, _ minimum: Double, preferred: Double) -> (Double, Double) {
+                if length >= source && drawingScale == nil { return (0, target) }
+                let size = min(target, max(preferred, minimum))
+                let fraction = length >= source ? 0.5 : min(1, max(0, origin / (source - length)))
+                return (fraction * (target - size), size)
+            }
+            (result.left, result.width) = axis(part.left, part.width, sourceWidth, safeWidth,
+                                               interactive ? metrics.minimumHitWidth : 0, preferred: part.width * (drawingScale ?? 1))
+            // A narrower paragraph needs more lines. Reserve a share of the
+            // extra height before resolving pins and neighboring controls.
+            var height = part.height * (drawingScale ?? 1)
+            if part.partType == .field, part.lockText, !part.dontWrap, part.height > 64,
+               part.width > result.width, safeHeight > sourceHeight {
+                height *= min(part.width / result.width, safeHeight / sourceHeight)
+            }
+            (result.top, result.height) = axis(part.top, part.height, sourceHeight, safeHeight,
+                                               interactive ? metrics.minimumHitHeight : 0, preferred: height)
+            return result
         }
 
         let solver = ConstraintSolver()
@@ -118,8 +153,8 @@ public struct LayoutResolver: Sendable {
         var geometries: [UUID: PartResolvedGeometry] = [:]
         for part in projectedParts {
             let updated = updates[part.id]
-            let left = (updated?.left ?? part.left) + safeLeft
-            let top = (updated?.top ?? part.top) + safeTop
+            let left = updated?.left ?? part.left
+            let top = updated?.top ?? part.top
             geometries[part.id] = PartResolvedGeometry(
                 partId: part.id,
                 left: left,
@@ -127,6 +162,16 @@ public struct LayoutResolver: Sendable {
                 width: updated?.width ?? part.width,
                 height: updated?.height ?? part.height
             )
+        }
+
+        if policy == .adaptive {
+            AdaptiveSpacing.repair(parts: footprints, constraints: constraints, metrics: metrics,
+                                   size: safe, frames: &geometries)
+            artwork.expand(in: &geometries)
+        }
+        for id in geometries.keys {
+            geometries[id]?.left += safeLeft
+            geometries[id]?.top += safeTop
         }
 
         return LayoutResolution(
@@ -176,7 +221,7 @@ public struct LayoutResolver: Sendable {
             let offsetX = (safeWidth - sourceWidth * scale) / 2
             let offsetY = (safeHeight - sourceHeight * scale) / 2
             return (scale, scale, offsetX, offsetY)
-        case .stretchToFill:
+        case .adaptive, .stretchToFill:
             // Independent per-axis scale maps source exactly to safe area;
             // both axes fill so centering offsets are intentionally 0.
             return (safeWidth / sourceWidth, safeHeight / sourceHeight, 0, 0)

@@ -2,7 +2,7 @@
 type: reference
 title: HypeTalk LLM Context
 description: HypeTalk language reference distilled for LLM context — syntax, commands, control flow, chunks, and Hype extensions.
-updated: 2026-11-27
+updated: 2026-12-31
 ---
 
 # HypeTalk Language Reference — LLM Context Prompt
@@ -119,7 +119,7 @@ not generate that form unless preserving a user's existing script.
 
 **Breaking changes (`control-property-consistency`, 2026-07):** `size` is now the geometry pair on BOTH get and set — SET parses "width,height" and writes width/height instead of textSize; a non-pair SET errors (`size expects "width,height" — use textSize to set the text size.`). `set the <property> of <object> to <value>` on an unrecognized property NAME, or a property that doesn't apply to the object's part type, is now a runtime error (with a "did you mean" hint) — never a silent variable write. `get`/`put the <property> of` stays lenient: it only errors on those same declared wrong-type cases; a fully unrecognized property NAME still reads back `""`. `textContent` (+ `text`/`contents`), `htmlContent`, and `searchText` all mask to `"(masked)"` when read from a secure-styled field, across every alias, on both HypeTalk and the AI tool surface. See `Sources/HypeCore/AI/HypeTalkGuide.swift` for the complete registry-conformant property reference, including type-scoped names (calendar/pdf/map/video/music/gauge/progressView/etc.).
 
-**Global properties:** the date, the time, the long time, the English time, the ticks, the seconds, the mouseLoc (x,y), the mouseH, the mouseV, the version, the userLevel
+**Global properties:** the date, the time, the long time, the English time, the ticks, the seconds, the milliseconds (Unix time in whole milliseconds), the mouseLoc (x,y), the mouseH, the mouseV, the version, the userLevel
 
 `userLevel` is saved on the stack and follows HyperCard's 1-5 authoring tiers: 1 browsing, 2 typing, 3 painting, 4 authoring, 5 scripting. Use `set the userLevel to 5`, `set the userLevel to "authoring"`, or stack-scoped forms like `set the userLevel of stack to 3`. This gates Hype's authoring UI and scripting surfaces; it is not a security boundary.
 
@@ -442,7 +442,7 @@ compatible with the stack's selected targets; do not assume macOS-only controls
 are available for iPhone, iPad, or tvOS stacks.
 
 Target layout is controlled by the stack `layoutPolicy` property: `fixed`,
-`scaleToFit`, or `stretchToFill`. Use `list_target_profiles`,
+`scaleToFit`, `stretchToFill`, or `adaptive`. Adaptive projects controls into the safe area and honors explicit constraints. It uses available space, resizing and wrapping to prevent new overlaps. Inspect layout warnings for conflicting pins. Use `list_target_profiles`,
 `get_part_target_availability`, `preview_layout_profile`, and
 `plan_stack_deployment` before making target-sensitive layout or deployment
 changes. Treat `plan_stack_deployment` `deployable=false` output as a blocker:
@@ -577,9 +577,22 @@ bodies, restitution, velocity, and actions. Do not simulate those with `on
 idle` or `on frameUpdate` unless the user explicitly asks for custom scripted
 movement.
 
+For custom scripted movement, `frameUpdate` targets 60 steps per active second
+on Mac, iPhone and iPad. The optional `dt` argument is 1/60 second. Existing
+per-step movement works unchanged. A redraw can show several steps together.
+Use `the milliseconds` when you need elapsed wall time.
+
 If a SpriteKit request needs input handling, use handlers like `keyDown`,
 `keyUp`, `beginContact`, or `endContact` to adjust physics state or actions
 instead of moving sprites by hand every frame.
+
+Use `keyIsDown("right")` for held movement and `keyDown` for single actions.
+The controller in Run and on mobile sends left, up, down, right, space and p.
+A scene can call its own handlers and functions. For named top-level sprites,
+repeating `create sprite` reuses the name. Use distinct names for simultaneous
+spawns. Use `set the image of sprite "runner" to "walk2"` to select a named
+image from the stack. `intersect(sprite "runner", sprite "pickup")` checks
+overlap of axis-aligned bounds. Use native contacts for physics shapes.
 
 **Keyboard-controlled physics sprite:**
 ```

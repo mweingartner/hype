@@ -23,6 +23,7 @@ public enum TargetRuntimeAdapterCatalog {
         .stepper,
         .slider,
         .segmented,
+        .spriteArea,
         .scene3D,
         .musicPlayer,
         .pianoKeyboard,
@@ -42,7 +43,7 @@ public enum TargetRuntimeAdapterCatalog {
         .searchField,
     ]
 
-    /// Controls that are intentionally not exported until a real standalone
+    /// Mac controls that are intentionally not exported until a standalone
     /// adapter exists. They may still work in the macOS authoring app.
     public static let unsupportedStandalonePartTypes: Set<PartType> = [
         .spriteArea,
@@ -50,6 +51,14 @@ public enum TargetRuntimeAdapterCatalog {
         .musicQueue,
         .unknown,
     ]
+
+    public static func standaloneSupport(for type: PartType, on platform: HypeTargetPlatform) -> PartTargetSupport {
+        if platform == .macOS, unsupportedStandalonePartTypes.contains(type) {
+            return PartTargetSupport(partType: type, platform: platform, availability: .unsupported,
+                reason: "No standalone Mac adapter for \(type.rawValue). Remove this part or open the stack in Hype.")
+        }
+        return PartAvailabilityCatalog.support(for: type, on: platform)
+    }
 
     public static func availability(for partType: PartType, on platform: HypeTargetPlatform) -> PartTargetAvailability {
         switch platform {
@@ -69,8 +78,6 @@ public enum TargetRuntimeAdapterCatalog {
         switch (platform, partType) {
         case (_, .unknown):
             return "unknown future part types cannot be rendered safely by this runtime."
-        case (.iPhone, .spriteArea), (.iPad, .spriteArea):
-            return "Sprite areas require the cross-platform SpriteKit runtime bridge before they can be exported to iPhone or iPad."
         case (.tvOS, .spriteArea):
             return "Sprite areas require a focus-safe tvOS SpriteKit runtime bridge before they can be exported to tvOS."
         case (.iPhone, .audioRecorder), (.iPad, .audioRecorder):

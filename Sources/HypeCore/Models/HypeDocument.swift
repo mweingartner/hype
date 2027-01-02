@@ -2,7 +2,7 @@ import Foundation
 
 /// A complete Hype document — contains all data for a .hype stack.
 public struct HypeDocument: Codable, Sendable {
-    public static let currentDocumentVersion = 2
+    public static let currentDocumentVersion = 3
 
     public var documentVersion: Int
     public var stack: Stack

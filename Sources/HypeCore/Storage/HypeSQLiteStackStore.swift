@@ -817,7 +817,7 @@ public final class HypeSQLiteStackStore {
             ]
         )
         try insertSearch(objectType: "stack", objectId: document.stack.id.uuidString, title: document.stack.name, body: document.stack.script, tags: "stack", db: db)
-        try insertDeploymentTargets(document.stack.deploymentTargets, stackId: document.stack.id, db: db)
+        try insertDeploymentTargets(document.stack, db: db)
         try insertRuntimeAISettings(document.stack.runtimeAISettings, stackId: document.stack.id, db: db)
 
         try storeDocumentValue(HypeDocument.currentDocumentVersion, key: "documentVersion", db: db)
@@ -1212,11 +1212,12 @@ public final class HypeSQLiteStackStore {
     // SQL without decoding JSON. The load path reads exclusively from payload_json
     // and must never acquire a dependency on these columns. No schema migration
     // is required when the layout policy model changes.
-    private func insertDeploymentTargets(_ targets: StackDeploymentTargets, stackId: UUID, db: SQLiteDatabase) throws {
-        var normalized = targets
+    private func insertDeploymentTargets(_ stack: Stack, db: SQLiteDatabase) throws {
+        let stackId = stack.id
+        var normalized = stack.deploymentTargets
         normalized.normalize()
         for (index, platform) in normalized.selectedPlatforms.enumerated() {
-            let profile = HypeDeviceProfileCatalog.defaultProfile(for: platform)
+            let profile = stack.deploymentProfile(for: platform)
             try db.execute(
                 """
                 INSERT INTO deployment_targets (
@@ -1469,6 +1470,9 @@ public final class HypeSQLiteStackStore {
                         case 1:
                             try HypeDocumentMigrationV1ToV2().migrate(db: db)
                             documentVersion = 2
+                        case 2:
+                            try HypeDocumentMigrationV2ToV3().migrate(db: db)
+                            documentVersion = 3
                         default:
                             throw HypeSQLiteStackStoreError.unsupportedDocumentVersion(documentVersion)
                         }
@@ -1530,6 +1534,22 @@ private protocol HypeDocumentSQLiteMigration {
     var fromVersion: Int { get }
     var toVersion: Int { get }
     func migrate(db: SQLiteDatabase) throws
+}
+
+/// V3 permits adaptive layout and explicit device profiles. A v2 stack used
+/// the platform default, even when its dimensions resembled a specific device.
+/// Keep that implicit choice and its authored dimensions verbatim.
+private struct HypeDocumentMigrationV2ToV3: HypeDocumentSQLiteMigration {
+    let fromVersion = 2
+    let toVersion = 3
+
+    func migrate(db: SQLiteDatabase) throws {
+        try db.execute("""
+            UPDATE stacks SET payload_json = json_set(payload_json, '$.deploymentTargets.layoutPolicy', 'fixed')
+            WHERE json_type(payload_json, '$.deploymentTargets') = 'object'
+              AND json_type(payload_json, '$.deploymentTargets.layoutPolicy') IS NULL
+            """)
+    }
 }
 
 /// Document v2 renamed the stack-scoped repository model from

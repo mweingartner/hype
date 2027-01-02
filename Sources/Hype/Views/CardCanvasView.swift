@@ -516,9 +516,15 @@ struct CardCanvasView: NSViewRepresentable {
         /// and setPartCalendarDate. Dispatches `locationResolved`
         /// so HypeTalk authors can react.
         func setPartMapCoordinate(id: UUID, lat: Double, lon: Double) {
-            parent.document.document.updatePart(id: id) { part in
-                part.mapCenterLat = lat
-                part.mapCenterLon = lon
+            guard let map = parent.document.document.part(byId: id), map.partType == .map else { return }
+            // Reopening the canvas after Preview can resolve an existing
+            // address again. Even an identical binding write marks the
+            // FileDocument edited and lets AppKit autosave the package.
+            if map.mapCenterLat != lat || map.mapCenterLon != lon {
+                parent.document.document.updatePart(id: id) { part in
+                    part.mapCenterLat = lat
+                    part.mapCenterLon = lon
+                }
             }
             dispatchMessage("locationResolved", to: id)
         }
@@ -1016,12 +1022,10 @@ struct CardCanvasView: NSViewRepresentable {
             let relevantConstraints = doc.constraints.filter { partIds.contains($0.sourcePartId) }
             guard !relevantConstraints.isEmpty else { return }
 
-            // Use the actual canvas bounds so constraints resolve
-            // to the live window dimensions, not the fixed stack
-            // model size. The stack width/height is a minimum, not
-            // a hard cap on where parts can be positioned.
-            let cw = Double(nsView?.bounds.width ?? CGFloat(doc.stack.width))
-            let ch = Double(nsView?.bounds.height ?? CGFloat(doc.stack.height))
+            // Explicit pin creation is an authoring operation. Its coordinates
+            // always belong to the stack, regardless of window size or zoom.
+            let cw = Double(doc.stack.width)
+            let ch = Double(doc.stack.height)
             let solver = ConstraintSolver()
             let updates = solver.solve(
                 constraints: relevantConstraints,
@@ -1525,6 +1529,31 @@ struct CardCanvasView: NSViewRepresentable {
             return components.url
         }
 
+        // A frame, contact and key can arrive before the previous result has
+        // reached the editor. Take the next snapshot only after applying it.
+        private var lastSpriteDispatch: Task<Void, Never>?
+
+        private func enqueueSpriteDispatch(
+            cardId: UUID, completion: (@MainActor () -> Void)?,
+            work: @escaping @MainActor (StackRuntime) async -> ExecutionResult
+        ) {
+            let previous = lastSpriteDispatch
+            let stackId = parent.document.document.stack.id
+            lastSpriteDispatch = Task { @MainActor [weak self] in
+                defer { completion?() }
+                await previous?.value
+                guard let self, self.parent.currentCardId == cardId,
+                      self.parent.document.document.stack.id == stackId else { return }
+                let runtime = await StackRuntimeRegistry.shared.runtime(
+                    for: self.parent.document.document, configuration: self.runtimeConfiguration()
+                )
+                let result = await work(runtime)
+                guard self.parent.currentCardId == cardId,
+                      self.parent.document.document.stack.id == stackId else { return }
+                self.applyDispatchResult(result)
+            }
+        }
+
         private func dispatchThroughRuntime(
             message: String,
             params: [Value],
@@ -1536,6 +1565,17 @@ struct CardCanvasView: NSViewRepresentable {
             preservingLiveControlValueFor preservedControlPartId: UUID? = nil,
             completion: (@MainActor () -> Void)? = nil
         ) {
+            if var route = scriptContext, let partId = route.hierarchyPrefix.last {
+                route.playback = nsView?.spritePlayback(partId: partId) ?? .init()
+                route.presentedByScene = true
+                enqueueSpriteDispatch(cardId: currentCardId, completion: completion) { runtime in
+                    await runtime.dispatchAndWait(
+                        message, params: params, targetId: targetId, currentCardId: currentCardId,
+                        mouseX: mouseX, mouseY: mouseY, scriptContext: route
+                    )
+                }
+                return
+            }
             // In browse mode, fold live SKNode state (positions/velocities updated
             // by physics) into the snapshot before it crosses to the runtime actor,
             // so HypeTalk property reads see physically-accurate values rather than
@@ -1564,6 +1604,18 @@ struct CardCanvasView: NSViewRepresentable {
                     self.applyDispatchResult(result, preservingLiveControlValueFor: preservedControlPartId)
                     completion?()
                 }
+            }
+        }
+
+        func dispatchSpriteFrames(_ steps: Int, partId: UUID, sceneId: UUID, position: PointSpec,
+                                  completion: @escaping @MainActor () -> Void) {
+            let cardId = parent.currentCardId
+            let playback = nsView?.spritePlayback(partId: partId) ?? .init()
+            enqueueSpriteDispatch(cardId: cardId, completion: completion) { runtime in
+                await runtime.dispatchSpriteFrames(
+                    steps, partId: partId, sceneId: sceneId, cardId: cardId, position: position,
+                    playback: playback
+                )
             }
         }
 
@@ -2223,6 +2275,16 @@ class CardCanvasNSView: NSView {
 
     // Active SKViews for spriteArea parts (keyed by part ID)
     private var spriteViews: [UUID: SKView] = [:]
+    fileprivate func spritePlayback(partId: UUID) -> SpritePlaybackState {
+        guard let scene = spriteScenes[partId] else { return .init() }
+        var playback = SpritePlaybackState(heldKeys: scene.heldKeys)
+        if let registry = scene.registry, let part = document.part(byId: partId),
+           loadedSceneSpecs[partId] == part.sceneSpec, let spec = part.activeSceneSpec {
+            playback.capture(spec, registry: registry)
+        }
+        return playback
+    }
+
     private var spriteScenes: [UUID: HypeSKScene] = [:]
     private var spriteBridges: [UUID: SceneBridge] = [:]
     private var loadedSceneSpecs: [UUID: String] = [:]
@@ -2234,7 +2296,7 @@ class CardCanvasNSView: NSView {
     }
     private var pendingSceneLoads: Set<SpriteLifecycleDispatchKey> = []
     private var frameUpdateDispatchInFlight: Set<UUID> = []
-    private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, context: ScriptDispatchContext, hasHandler: Bool)] = [:]
+    private var frameUpdateDispatchPayloads: [UUID: (targetId: UUID, hasHandler: Bool)] = [:]
     private var frameUpdateDispatchSignatures: [UUID: String] = [:]
     /// Circuit-breaks a sprite area after a script runtime error until
     /// its scene/script signature changes. This prevents a bad
@@ -3753,31 +3815,7 @@ class CardCanvasNSView: NSView {
             toolTipTagToPartId.removeAll()
             registeredToolTipDescriptors.removeAll()
             activeCursorDescriptor = nil
-            // Remove frame change observer
-            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: self)
-        } else {
-            // Observe frame changes to resolve constraints on resize
-            postsFrameChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(viewFrameDidChange),
-                name: NSView.frameDidChangeNotification,
-                object: self
-            )
         }
-    }
-
-    @objc private func viewFrameDidChange(_ notification: Notification) {
-        // Resolve layout constraints whenever the view is resized
-        coordinator?.resolveConstraints()
-        needsDisplay = true
-    }
-
-    override func viewDidEndLiveResize() {
-        super.viewDidEndLiveResize()
-        // Final constraint resolution after user finishes resizing
-        coordinator?.resolveConstraints()
-        needsDisplay = true
     }
 
     override func resetCursorRects() {
@@ -5835,7 +5873,12 @@ class CardCanvasNSView: NSView {
             guard let registry = scene.registry,
                   !registry.allIDs().isEmpty else { continue }
             let sceneHeight = Double(scene.size.height)
-            guard var areaSpec = snapshot.parts.first(where: { $0.id == partId })?.spriteAreaSpecModel,
+            // A completed script frame can arrive before draw() has pushed
+            // its positions into SpriteKit. Reading the previous presentation
+            // back then would undo those steps on the next display tick.
+            guard let part = snapshot.part(byId: partId),
+                  loadedSceneSpecs[partId] == part.sceneSpec,
+                  var areaSpec = part.spriteAreaSpecModel,
                   let activeScene = areaSpec.activeScene else { continue }
             let mergedScene = LiveSceneStateSync.merged(
                 scene: activeScene,
@@ -5973,6 +6016,9 @@ class CardCanvasNSView: NSView {
                        let scene = spriteScenes[part.id],
                        let spec = part.activeSceneSpec {
                         let previousSpec = previousActiveSceneSpec(for: part)
+                        if spec.isPaused || previousSceneId != currentSceneId {
+                            scene.frameClock = SpriteFrameClock()
+                        }
                         let needsRebuild = bridge.applyLiveUpdates(
                             spec: spec,
                             previousSpec: previousSpec,
@@ -6105,7 +6151,10 @@ class CardCanvasNSView: NSView {
 
         let sceneSize = CGSize(width: spec.size.width, height: spec.size.height)
         let bridge = SceneBridge(sceneHeight: spec.size.height)
-        bridge.eventDelegate = self
+        bridge.onActionFinished = { [weak self] scene, nodeId, name in
+            guard let scene = scene as? HypeSKScene else { return }
+            self?.spriteScene(scene, didReceiveEvent: .actionFinished(name: name, nodeId: nodeId))
+        }
         let scene = HypeSKScene(size: sceneSize, sceneHeight: spec.size.height)
         scene.registry = bridge.registry
         scene.eventDelegate = self
@@ -6174,50 +6223,14 @@ class CardCanvasNSView: NSView {
             return nil
         }
 
-        return makeSpriteDispatchContext(partId: part.id, sceneId: resolvedSceneId, scene: scene, nodeId: nodeId)
-    }
-
-    private func makeSpriteDispatchContext(
-        partId: UUID,
-        sceneId: UUID,
-        scene: SceneSpec,
-        nodeId: UUID? = nil
-    ) -> (targetId: UUID, context: ScriptDispatchContext) {
-        var hierarchyPrefix: [UUID] = []
-        var objectScripts: [UUID: String] = [:]
-        var objectDescriptions: [UUID: String] = [:]
-
-        if let nodeId {
-            let path = scene.ancestorPath(for: nodeId)
-            if !path.isEmpty {
-                for node in path {
-                    hierarchyPrefix.append(node.id)
-                    objectScripts[node.id] = node.script
-                    objectDescriptions[node.id] = "\(node.nodeType.rawValue) \"\(node.name)\""
-                }
-            }
-        }
-
-        hierarchyPrefix.append(sceneId)
-        objectScripts[sceneId] = scene.script
-        objectDescriptions[sceneId] = "scene \"\(scene.name)\""
-        hierarchyPrefix.append(partId)
-
-        let targetId = hierarchyPrefix.first ?? sceneId
-        let context = ScriptDispatchContext(
-            hierarchyPrefix: hierarchyPrefix,
-            objectScripts: objectScripts,
-            objectDescriptions: objectDescriptions
-        )
-        return (targetId, context)
+        return ScriptDispatchContext.sprite(partId: part.id, sceneId: resolvedSceneId, scene: scene, nodeId: nodeId)
     }
 
     private func refreshFrameUpdateDispatchPayload(for part: Part, sceneId: UUID, scene: SceneSpec) {
-        let payload = makeSpriteDispatchContext(partId: part.id, sceneId: sceneId, scene: scene)
+        let payload = ScriptDispatchContext.sprite(partId: part.id, sceneId: sceneId, scene: scene)
         let signature = frameUpdateDispatchSignature(for: part)
         frameUpdateDispatchPayloads[part.id] = (
             targetId: payload.targetId,
-            context: payload.context,
             hasHandler: spriteHierarchyHasHandler(named: "frameUpdate", partId: part.id, scriptContext: payload.context)
         )
         frameUpdateDispatchSignatures[part.id] = signature
@@ -7016,7 +7029,10 @@ extension CardCanvasNSView: SpriteEventDelegate {
     func spriteScene(_ scene: HypeSKScene, didReceiveEvent event: SpriteEvent) {
         // Find the spriteArea part ID that owns this scene
         guard let partId = spriteScenes.first(where: { $0.value === scene })?.key else { return }
-        guard !spriteDispatchIsBlocked(for: partId) else { return }
+        guard !spriteDispatchIsBlocked(for: partId) else {
+            scene.frameClock = SpriteFrameClock()
+            return
+        }
 
         // Record scene-local mouse position for any pointer-carrying
         // event. The stored position backs `the mouseLoc` during the
@@ -7071,15 +7087,14 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 coordinator?.dispatchMessage("mouseWithin", to: partId, mouseX: pos.x, mouseY: pos.y)
             }
         case .keyDown(let characters, _):
+            scene.heldKeys.insert(characters.lowercased())
             if let payload = spriteDispatchContext(for: partId) {
                 coordinator?.dispatchMessage("keyDown", to: payload.targetId, params: [characters], scriptContext: payload.context)
             } else {
                 coordinator?.dispatchMessage("keyDown", to: partId, params: [characters])
             }
-            if !characters.isEmpty {
-                coordinator?.dispatchMessageToCard("keyDown", params: [characters])
-            }
         case .keyUp(let characters, _):
+            scene.heldKeys.remove(characters.lowercased())
             if let payload = spriteDispatchContext(for: partId) {
                 coordinator?.dispatchMessage("keyUp", to: payload.targetId, params: [characters], scriptContext: payload.context)
             } else {
@@ -7115,13 +7130,10 @@ extension CardCanvasNSView: SpriteEventDelegate {
             if nodeB != nodeA, let payload = spriteDispatchContext(for: partId, nodeId: nodeB) {
                 coordinator?.dispatchMessage("endContact", to: payload.targetId, params: [nodeNames[nodeA] ?? ""], scriptContext: payload.context)
             }
-        case .frameUpdate(let deltaTime):
-            let toolState = effectiveMouseToolState
-            guard toolState.category == .browse, activeFieldEditor == nil else {
-                frameUpdateDispatchInFlight.remove(partId)
-                return
-            }
-            guard !frameUpdateDispatchInFlight.contains(partId) else {
+        case .frameUpdate(let time):
+            guard effectiveMouseToolState.category == .browse, activeFieldEditor == nil, !scene.isPaused,
+                  !pendingSceneLoads.contains(where: { $0.partId == partId }) else {
+                scene.frameClock = SpriteFrameClock()
                 return
             }
             if frameUpdateDispatchPayloads[partId] == nil,
@@ -7129,36 +7141,20 @@ extension CardCanvasNSView: SpriteEventDelegate {
                 refreshFrameUpdateDispatchPayloadIfNeeded(for: part)
             }
             guard let payload = frameUpdateDispatchPayloads[partId],
-                  payload.hasHandler,
-                  let coordinator else {
+                  payload.hasHandler, let coordinator else {
+                scene.frameClock = SpriteFrameClock()
                 return
             }
-
-            // Plumb the last-known mouse position so `the mouseLoc` /
-            // `the mouseH` / `the mouseV` return real cursor coords
-            // inside `on frameUpdate` handlers. Without this the
-            // dispatch defaults to (0, 0) and scripts that compute
-            // cursor-vs-sprite distance every frame silently compare
-            // against the scene origin — e.g. the AI-generated
-            // "accelerate the ball when the cursor touches it"
-            // pattern appeared completely dead because the condition
-            // `sqrt(dx*dx + dy*dy) < 20` measured the distance from
-            // the ball to (0,0), not to the cursor.
-            let mousePos = lastSceneMousePosition[partId]
-            let mouseX = mousePos?.x ?? 0
-            let mouseY = mousePos?.y ?? 0
+            let steps = scene.frameClock.advance(to: time, busy: frameUpdateDispatchInFlight.contains(partId))
+            guard steps > 0 else { return }
             frameUpdateDispatchInFlight.insert(partId)
-            coordinator.dispatchMessage(
-                "frameUpdate",
-                to: payload.targetId,
-                params: [String(deltaTime)],
-                mouseX: mouseX,
-                mouseY: mouseY,
-                scriptContext: payload.context,
-                completion: { [weak self] in
-                    self?.frameUpdateDispatchInFlight.remove(partId)
-                }
-            )
+            // All steps see the most recent scene-local pointer position.
+            coordinator.dispatchSpriteFrames(
+                steps, partId: partId, sceneId: payload.targetId,
+                position: lastSceneMousePosition[partId] ?? PointSpec()
+            ) { [weak self] in
+                self?.frameUpdateDispatchInFlight.remove(partId)
+            }
         case .sceneDidLoad:
             // Lifecycle events are now dispatched directly from rebuildSpriteScene()
             // This case is kept for completeness but should not fire in normal flow

@@ -1,157 +1,341 @@
+#if os(macOS) || os(iOS)
 import SpriteKit
-import HypeCore
 import simd
+#if os(macOS)
+import AppKit
+private typealias SceneImage = NSImage
+#else
+import UIKit
+private typealias SceneImage = UIImage
+#endif
 
-struct SceneTextureCacheStats: Equatable {
-    var referencedTextureCount: Int
-    var cachedTextureCount: Int
-    var missingTextureCount: Int
-    var referencedAssetIDs: [UUID]
-    var cachedAssetIDs: [UUID]
-    var missingAssetIDs: [UUID]
+package struct SceneTextureCacheStats: Equatable {
+    package var referencedTextureCount: Int
+    package var cachedTextureCount: Int
+    package var missingTextureCount: Int
+    package var referencedAssetIDs: [UUID]
+    package var cachedAssetIDs: [UUID]
+    package var missingAssetIDs: [UUID]
 }
 
 /// Translates between SceneSpec (data model) and live SKScene nodes.
 @MainActor
-final class SceneBridge {
-    let registry = NodeRegistry()
+package final class SceneBridge {
+    package let registry = NodeRegistry()
     private var converter: CoordinateConverter
     private var textureCache: [UUID: SKTexture] = [:]
-    weak var eventDelegate: SpriteEventDelegate?
+    package var onActionFinished: ((SKScene, UUID, String) -> Void)?
+    private let preview: Bool
 
-    init(sceneHeight: Double) {
+    package init(sceneHeight: Double, preview: Bool = false) {
+        self.preview = preview
         self.converter = CoordinateConverter(sceneHeight: sceneHeight)
     }
 
-    /// Apply property changes from a SceneSpec to live SKNodes without rebuilding.
-    /// Returns `true` if a full rebuild is needed, such as when new nodes
-    /// need to be inserted with the authored hierarchy/order.
-    func applyLiveUpdates(
+    /// Reconcile live SKNodes with a new SceneSpec without rebuilding the
+    /// scene. Returns `true` only when a full rebuild is required (joints,
+    /// scene constraints or physics fields changed, a camera was added, or
+    /// a node is missing from the registry).
+    ///
+    /// Compare authored values only. Simulation state is available to
+    /// scripts through SpritePlaybackState and must not rewind moving nodes.
+    package func applyLiveUpdates(
         spec: SceneSpec,
         previousSpec: SceneSpec?,
         to scene: SKScene,
         repository: AssetRepository
     ) -> Bool {
-        // Update scene-level properties
+
+        // Scene-level properties
         scene.backgroundColor = nsColor(from: spec.backgroundColor)
         scene.physicsWorld.gravity = CGVector(dx: spec.gravity.dx, dy: spec.gravity.dy)
-        scene.isPaused = spec.isPaused
+        scene.isPaused = preview || spec.isPaused
 
-        // Handle structural changes. Removed nodes can be applied in-place;
-        // added nodes need a rebuild because parent insertion order matters.
+        // Joints, constraints and fields reference nodes by name and are
+        // wired after the tree exists; changing them needs a rebuild.
+        if let previousSpec,
+           previousSpec.joints != spec.joints
+            || previousSpec.sceneConstraints != spec.sceneConstraints
+            || previousSpec.fields != spec.fields {
+            return true
+        }
+
         let specNodeIds = Set(spec.allNodeIDs)
         let registryIds = Set(registry.allIDs())
         let addedIds = specNodeIds.subtracting(registryIds)
-        if !addedIds.isEmpty {
+
+        if let previousSpec, previousSpec.allNodeIDs != spec.allNodeIDs,
+           !spec.joints.isEmpty || !spec.sceneConstraints.isEmpty || !spec.fields.isEmpty {
             return true
         }
+
+        // A new camera has to be assigned to the scene; rare at runtime.
+        if !addedIds.isEmpty,
+           spec.allNodes.contains(where: { addedIds.contains($0.id) && $0.nodeType == .camera }) {
+            return true
+        }
+
         for removedId in registryIds.subtracting(specNodeIds) {
             if let node = registry.node(for: removedId) {
                 removeRegisteredNodeTree(node)
             }
         }
 
-        // Update each node's properties
+        // Attach added nodes incrementally (parents first, spec order)
+        // instead of rebuilding every node, restarting every action and
+        // re-firing contacts each time a script spawns a sprite.
+        if !addedIds.isEmpty {
+            attachAddedNodes(
+                spec.nodes,
+                parent: scene,
+                addedIds: addedIds,
+                repository: repository
+            )
+        }
+
+        var previousById: [UUID: HypeNodeSpec] = [:]
+        if let previousSpec {
+            for node in previousSpec.allNodes { previousById[node.id] = node }
+        }
+
         for nodeSpec in spec.allNodes {
+            if addedIds.contains(nodeSpec.id) { continue }  // freshly built
             guard let node = registry.node(for: nodeSpec.id) else {
                 return true
             }
-            let previousNodeSpec = previousSpec?.node(id: nodeSpec.id)
-            let isDynamicPhysicsNode = node.physicsBody?.isDynamic == true
-
-            // Do not stamp model positions back onto dynamic physics nodes
-            // unless the document position actually changed. Gameplay physics
-            // moves live SKNodes every frame while the document keeps the
-            // authored starting positions; overwriting those live positions on
-            // every velocity/pellet update makes characters snap back.
-            if previousNodeSpec == nil || previousNodeSpec?.position != nodeSpec.position || !isDynamicPhysicsNode {
-                let skPos = converter.toSK(nodeSpec.position)
-                node.position = CGPoint(x: skPos.x, y: skPos.y)
+            let previous = previousById[nodeSpec.id]
+            if previous == nodeSpec {
+                continue
             }
-
-            // Common properties
-            node.zPosition = CGFloat(nodeSpec.zPosition)
-            if previousNodeSpec == nil || previousNodeSpec?.rotation != nodeSpec.rotation || !isDynamicPhysicsNode {
-                node.zRotation = CGFloat(converter.toSKRotation(nodeSpec.rotation))
+            if let previous, needsNodeReplacement(previous: previous, current: nodeSpec) {
+                replaceNode(node, with: nodeSpec, repository: repository)
+                continue
             }
-            node.xScale = CGFloat(nodeSpec.xScale)
-            node.yScale = CGFloat(nodeSpec.yScale)
-            node.alpha = CGFloat(nodeSpec.alpha)
-            node.isHidden = nodeSpec.isHidden
-            node.name = nodeSpec.name
+            applyNodeUpdate(
+                node,
+                spec: nodeSpec,
+                previous: previous,
+                sceneSpec: spec,
+                repository: repository
+            )
+        }
 
-            // Size (for sprites)
-            if let sprite = node as? SKSpriteNode, let size = nodeSpec.size {
+        return false
+    }
+
+    /// Node changes that cannot be applied to the existing SKNode in place
+    /// (different SKNode class, tile map contents, shape geometry, media).
+    private func needsNodeReplacement(previous: HypeNodeSpec, current: HypeNodeSpec) -> Bool {
+        if previous.nodeType != current.nodeType { return true }
+        switch current.nodeType {
+        case .tileMap:
+            return previous.tileMapSpec != current.tileMapSpec
+        case .shape:
+            return previous.shapeSpec?.shapeType != current.shapeSpec?.shapeType
+                || previous.shapeSpec?.path != current.shapeSpec?.path
+                || previous.shapeSpec?.cornerRadius != current.shapeSpec?.cornerRadius
+                || previous.size != current.size
+        case .audio, .video, .crop:
+            return previous.assetRef != current.assetRef
+        default:
+            return false
+        }
+    }
+
+    /// Build `spec` with `makeNode` and put it where `node` was.
+    private func replaceNode(_ node: SKNode, with spec: HypeNodeSpec, repository: AssetRepository) {
+        let parent = node.parent
+        let velocity = node.physicsBody?.velocity
+        removeRegisteredNodeTree(node)
+        let replacement = makeNode(from: spec, repository: repository)
+        if let velocity, let body = replacement.physicsBody, spec.physicsBody?.velocityX == nil {
+            body.velocity = velocity
+        }
+        parent?.addChild(replacement)
+    }
+
+    /// Walk the spec tree and attach every node in `addedIds` under its
+    /// registered parent. `makeNode` builds an added node's whole subtree,
+    /// so the walk does not descend into added nodes.
+    private func attachAddedNodes(
+        _ specs: [HypeNodeSpec],
+        parent: SKNode,
+        addedIds: Set<UUID>,
+        repository: AssetRepository
+    ) {
+        for nodeSpec in specs {
+            if addedIds.contains(nodeSpec.id) {
+                parent.addChild(makeNode(from: nodeSpec, repository: repository))
+            } else if let existing = registry.node(for: nodeSpec.id) {
+                attachAddedNodes(nodeSpec.children, parent: existing, addedIds: addedIds, repository: repository)
+            }
+        }
+    }
+
+    private func applyNodeUpdate(
+        _ node: SKNode,
+        spec nodeSpec: HypeNodeSpec,
+        previous: HypeNodeSpec?,
+        sceneSpec spec: SceneSpec,
+        repository: AssetRepository
+    ) {
+        func changed<T: Equatable>(_ keyPath: KeyPath<HypeNodeSpec, T>) -> Bool {
+            guard let previous else { return true }
+            return previous[keyPath: keyPath] != nodeSpec[keyPath: keyPath]
+        }
+
+        // Simulation-owned: only when the script changed them.
+        if changed(\.position) {
+            let skPos = converter.toSK(nodeSpec.position)
+            node.position = CGPoint(x: skPos.x, y: skPos.y)
+        }
+        if changed(\.rotation) {
+            node.zRotation = CGFloat(converter.toSKRotation(nodeSpec.rotation))
+        }
+        if changed(\.alpha) { node.alpha = CGFloat(nodeSpec.alpha) }
+        if changed(\.isHidden) { node.isHidden = nodeSpec.isHidden }
+
+        node.zPosition = CGFloat(nodeSpec.zPosition)
+        if changed(\.xScale) { node.xScale = CGFloat(nodeSpec.xScale) }
+        if changed(\.yScale) { node.yScale = CGFloat(nodeSpec.yScale) }
+        node.name = nodeSpec.name
+
+        // Sprite texture / size (texture swap for animation frames)
+        if let sprite = node as? SKSpriteNode, changed(\.assetRef) || changed(\.size) {
+            if let ref = nodeSpec.assetRef, let texture = loadTexture(for: ref, from: repository) {
+                sprite.texture = texture
+                if nodeSpec.size == nil { sprite.size = texture.size() }
+            } else if nodeSpec.assetRef == nil {
+                sprite.texture = nil
+            }
+            if let size = nodeSpec.size {
                 sprite.size = CGSize(width: size.width, height: size.height)
-                if let ref = nodeSpec.assetRef, let texture = loadTexture(for: ref, from: repository) {
-                    sprite.texture = texture
-                }
-            }
-
-            // Label text. Apply textStyle traits (bold / italic) to
-            // the resolved font; underline / strikethrough land via
-            // SKLabelNode.attributedText so they survive into the
-            // glyph pass. `attributedText` overrides `text` when
-            // set, so we only touch it when there's something to
-            // decorate — otherwise the simpler `text` path stays.
-            if let label = node as? SKLabelNode {
-                label.text = nodeSpec.text ?? ""
-                if let fn = nodeSpec.fontName { label.fontName = fn }
-                if let fs = nodeSpec.fontSize { label.fontSize = CGFloat(fs) }
-                if let fc = nodeSpec.fontColor { label.fontColor = nsColor(from: fc) }
-                Self.applyLabelTextStyle(label, spec: nodeSpec)
-            }
-
-            // Shape properties
-            if let shape = node as? SKShapeNode, let ss = nodeSpec.shapeSpec {
-                shape.fillColor = nsColor(from: ss.fillColor)
-                shape.strokeColor = nsColor(from: ss.strokeColor)
-                shape.lineWidth = CGFloat(ss.lineWidth)
-            }
-
-            // Physics body runtime updates
-            if let physics = nodeSpec.physicsBody, let body = node.physicsBody {
-                body.isDynamic = physics.isDynamic
-                body.affectedByGravity = physics.affectedByGravity
-                body.allowsRotation = physics.allowsRotation
-                body.restitution = CGFloat(physics.restitution)
-                body.friction = CGFloat(physics.friction)
-                if let mass = physics.mass { body.mass = CGFloat(mass) }
-                if let d = physics.density { body.density = CGFloat(d) }
-                if let ld = physics.linearDamping { body.linearDamping = CGFloat(ld) }
-                if let ad = physics.angularDamping { body.angularDamping = CGFloat(ad) }
-                if let vx = physics.velocityX, let vy = physics.velocityY {
-                    body.velocity = CGVector(dx: vx, dy: vy)
-                }
-                if let av = physics.angularVelocity {
-                    body.angularVelocity = CGFloat(av)
-                }
-            }
-
-            // Emitter updates
-            if let emitter = node as? SKEmitterNode, let es = nodeSpec.emitterSpec {
-                emitter.particleBirthRate = CGFloat(es.particleBirthRate)
-                emitter.particleLifetime = CGFloat(es.particleLifetime)
-                emitter.particleSpeed = CGFloat(es.particleSpeed)
-                emitter.particleAlpha = CGFloat(es.particleAlpha)
-                emitter.particleScale = CGFloat(es.particleScale)
-                emitter.particleColor = nsColor(from: es.particleColor)
-            }
-
-            // Camera target constraint update
-            if nodeSpec.nodeType == .camera, let cam = node as? SKCameraNode {
-                if let targetName = nodeSpec.cameraTarget, !targetName.isEmpty,
-                   let targetSpec = spec.node(named: targetName),
-                   let targetNode = registry.node(for: targetSpec.id) {
-                    let constraint = SKConstraint.distance(SKRange(constantValue: 0), to: targetNode)
-                    cam.constraints = [constraint]
-                } else {
-                    cam.constraints = nil
-                }
             }
         }
 
-        return false  // live updates sufficient
+        // Label text. Apply textStyle traits (bold / italic) to the
+        // resolved font; underline / strikethrough land via
+        // SKLabelNode.attributedText (see applyLabelTextStyle).
+        if let label = node as? SKLabelNode {
+            label.text = nodeSpec.text ?? ""
+            if let fn = nodeSpec.fontName { label.fontName = fn }
+            if let fs = nodeSpec.fontSize { label.fontSize = CGFloat(fs) }
+            if let fc = nodeSpec.fontColor { label.fontColor = nsColor(from: fc) }
+            Self.applyLabelTextStyle(label, spec: nodeSpec)
+        }
+
+        // Shape colors (geometry changes replace the node)
+        if let shape = node as? SKShapeNode, let ss = nodeSpec.shapeSpec {
+            shape.fillColor = nsColor(from: ss.fillColor)
+            shape.strokeColor = nsColor(from: ss.strokeColor)
+            shape.lineWidth = CGFloat(ss.lineWidth)
+        }
+
+        if !preview { applyPhysicsUpdate(node, spec: nodeSpec, previous: previous) }
+
+        // Actions appended by `run action` start immediately.
+        if !preview, let previousActions = previous?.actions,
+           nodeSpec.actions.count > previousActions.count, nodeSpec.actions.starts(with: previousActions) {
+            let appended = nodeSpec.actions.dropFirst(previousActions.count)
+            runActions(appended, on: node, nodeId: nodeSpec.id, repository: repository)
+        }
+
+        // Emitter updates
+        if let emitter = node as? SKEmitterNode, let es = nodeSpec.emitterSpec {
+            emitter.particleBirthRate = CGFloat(es.particleBirthRate)
+            emitter.particleLifetime = CGFloat(es.particleLifetime)
+            emitter.particleSpeed = CGFloat(es.particleSpeed)
+            emitter.particleAlpha = CGFloat(es.particleAlpha)
+            emitter.particleScale = CGFloat(es.particleScale)
+            emitter.particleColor = nsColor(from: es.particleColor)
+        }
+
+        // Camera target constraint update
+        if nodeSpec.nodeType == .camera, let cam = node as? SKCameraNode {
+            if let targetName = nodeSpec.cameraTarget, !targetName.isEmpty,
+               let targetSpec = spec.node(named: targetName),
+               let targetNode = registry.node(for: targetSpec.id) {
+                let constraint = SKConstraint.distance(SKRange(constantValue: 0), to: targetNode)
+                cam.constraints = [constraint]
+            } else {
+                cam.constraints = nil
+            }
+        }
+    }
+
+    /// Create, replace, remove or update a node's live physics body.
+    private func applyPhysicsUpdate(
+        _ node: SKNode,
+        spec nodeSpec: HypeNodeSpec,
+        previous: HypeNodeSpec?
+    ) {
+        guard let physics = nodeSpec.physicsBody, physics.bodyType != .none else {
+            if node.physicsBody != nil, previous == nil || previous?.physicsBody != nil {
+                node.physicsBody = nil
+            }
+            return
+        }
+        let previousPhysics = previous?.physicsBody
+        let scriptSetVelocity = previousPhysics?.velocityX != physics.velocityX
+            || previousPhysics?.velocityY != physics.velocityY
+        let needsNewBody = node.physicsBody == nil
+            || previousPhysics == nil
+            || previousPhysics?.bodyType != physics.bodyType
+            || previous?.size != nodeSpec.size
+            || (physics.bodyType == .texture && previous?.assetRef != nodeSpec.assetRef)
+        if needsNewBody {
+            let carriedVelocity = node.physicsBody?.velocity
+            let carriedAngular = node.physicsBody?.angularVelocity
+            let body = buildPhysicsBody(physics, node: node, nodeSpec: nodeSpec)
+            if !scriptSetVelocity, let carriedVelocity {
+                body.velocity = carriedVelocity
+            }
+            if previousPhysics?.angularVelocity == physics.angularVelocity, let carriedAngular {
+                body.angularVelocity = carriedAngular
+            }
+            node.physicsBody = body
+            return
+        }
+        guard previousPhysics != physics, let body = node.physicsBody else { return }
+        body.isDynamic = physics.isDynamic
+        body.affectedByGravity = physics.affectedByGravity
+        body.allowsRotation = physics.allowsRotation
+        body.restitution = CGFloat(physics.restitution)
+        body.friction = CGFloat(physics.friction)
+        body.categoryBitMask = physics.categoryBitmask
+        body.contactTestBitMask = physics.contactTestBitmask
+        body.collisionBitMask = physics.collisionBitmask
+        if let mass = physics.mass { body.mass = CGFloat(mass) }
+        if let d = physics.density { body.density = CGFloat(d) }
+        if let ld = physics.linearDamping { body.linearDamping = CGFloat(ld) }
+        if let ad = physics.angularDamping { body.angularDamping = CGFloat(ad) }
+        // Velocity is simulation-owned: write it only when the script
+        // changed it, otherwise gravity and collisions would be undone
+        // on every live update.
+        if scriptSetVelocity, let vx = physics.velocityX, let vy = physics.velocityY {
+            body.velocity = CGVector(dx: vx, dy: vy)
+        }
+        if previousPhysics?.angularVelocity != physics.angularVelocity, let av = physics.angularVelocity {
+            body.angularVelocity = CGFloat(av)
+        }
+    }
+
+    private func runActions(_ actions: some Sequence<ActionSpec>, on node: SKNode,
+                            nodeId: UUID, repository: AssetRepository) {
+        // Actions — wrap named actions with completion callback for actionFinished event
+        for actionSpec in actions {
+            var action = buildAction(actionSpec, repository: repository)
+            if !actionSpec.name.isEmpty {
+                let name = actionSpec.name
+                action = SKAction.sequence([action, SKAction.run { [weak self, weak node] in
+                    guard let scene = node?.scene else { return }
+                    self?.onActionFinished?(scene, nodeId, name)
+                }])
+                node.run(action, withKey: name)
+            } else {
+                node.run(action)
+            }
+        }
     }
 
     private func removeRegisteredNodeTree(_ node: SKNode) {
@@ -165,7 +349,7 @@ final class SceneBridge {
     }
 
     /// Full rebuild: remove all children from scene, create nodes from spec.
-    func apply(spec: SceneSpec, to scene: SKScene, repository: AssetRepository) {
+    package func apply(spec: SceneSpec, to scene: SKScene, repository: AssetRepository) {
         registry.clear()
         scene.removeAllChildren()
         scene.removeAllActions()
@@ -173,7 +357,7 @@ final class SceneBridge {
         // Apply scene-level properties
         scene.backgroundColor = nsColor(from: spec.backgroundColor)
         scene.physicsWorld.gravity = CGVector(dx: spec.gravity.dx, dy: spec.gravity.dy)
-        scene.isPaused = spec.isPaused
+        scene.isPaused = preview || spec.isPaused
 
         // Apply scale mode
         switch spec.scaleMode {
@@ -190,13 +374,13 @@ final class SceneBridge {
         }
 
         // Apply physics joints after all nodes have been created
-        applyJoints(spec: spec, scene: scene)
+        if !preview { applyJoints(spec: spec, scene: scene) }
 
         // Apply constraints after all nodes have been created
         applyConstraints(spec: spec)
 
         // Apply physics fields
-        applyFields(spec: spec, scene: scene)
+        if !preview { applyFields(spec: spec, scene: scene) }
 
         // Assign camera nodes to the scene and set up follow targets
         for nodeSpec in spec.nodes where nodeSpec.nodeType == .camera {
@@ -214,7 +398,7 @@ final class SceneBridge {
     }
 
     /// Build an SKNode tree from a HypeNodeSpec (recursive for children).
-    func makeNode(from spec: HypeNodeSpec, repository: AssetRepository) -> SKNode {
+    package func makeNode(from spec: HypeNodeSpec, repository: AssetRepository) -> SKNode {
         let node: SKNode
 
         switch spec.nodeType {
@@ -313,11 +497,18 @@ final class SceneBridge {
                 emitter.particlePositionRange = CGVector(dx: es.particlePositionRangeX, dy: es.particlePositionRangeY)
                 // Use a small white circle as default particle texture
                 let size = CGSize(width: 8, height: 8)
+                #if os(macOS)
                 let renderer = NSImage(size: size)
                 renderer.lockFocus()
-                NSColor.white.setFill()
+                SKColor.white.setFill()
                 NSBezierPath(ovalIn: NSRect(origin: .zero, size: size)).fill()
                 renderer.unlockFocus()
+                #else
+                let renderer = UIGraphicsImageRenderer(size: size).image { context in
+                    context.cgContext.setFillColor(UIColor.white.cgColor)
+                    context.cgContext.fillEllipse(in: CGRect(origin: .zero, size: size))
+                }
+                #endif
                 emitter.particleTexture = SKTexture(image: renderer)
             } else {
                 emitter.particleBirthRate = 50
@@ -328,11 +519,12 @@ final class SceneBridge {
             if let ref = spec.assetRef, let texture = loadTexture(for: ref, from: repository) {
                 emitter.particleTexture = texture
             }
+            if preview { emitter.particleBirthRate = 0 }
             node = emitter
 
         case .audio:
             // Load audio from repository asset and create SKAudioNode
-            if let ref = spec.assetRef, let asset = repository.asset(byId: ref.id) {
+            if !preview, let ref = spec.assetRef, let asset = repository.asset(byId: ref.id) {
                 // Write audio data to a temp file so SKAudioNode can load it
                 let tempDir = FileManager.default.temporaryDirectory
                 let tempFile = tempDir.appendingPathComponent("\(ref.id.uuidString).\(audioExtension(for: asset.mimeType))")
@@ -353,7 +545,7 @@ final class SceneBridge {
         case .tileMap:
             if let tmSpec = spec.tileMapSpec, let tsRef = tmSpec.tileSetAssetRef,
                let tsAsset = repository.asset(byId: tsRef.id),
-               let tsImage = NSImage(data: tsAsset.data) {
+               let tsImage = SceneImage(data: tsAsset.data) {
                 let texture = SKTexture(image: tsImage)
                 // Prefer the asset's classified tile metadata when
                 // the spec is missing or nonsensical (tile size 0,
@@ -449,7 +641,7 @@ final class SceneBridge {
             }
 
         case .video:
-            if let ref = spec.assetRef, let asset = repository.asset(byId: ref.id) {
+            if !preview, let ref = spec.assetRef, let asset = repository.asset(byId: ref.id) {
                 // Write video data to temp file so SKVideoNode can load it
                 let tempDir = FileManager.default.temporaryDirectory
                 let tempFile = tempDir.appendingPathComponent("\(ref.id.uuidString).mp4")
@@ -513,27 +705,11 @@ final class SceneBridge {
         registry.register(id: spec.id, node: node)
 
         // Physics body
-        if let physics = spec.physicsBody {
+        if !preview, let physics = spec.physicsBody {
             node.physicsBody = buildPhysicsBody(physics, node: node, nodeSpec: spec)
         }
 
-        // Actions — wrap named actions with completion callback for actionFinished event
-        for actionSpec in spec.actions {
-            var action = buildAction(actionSpec, repository: repository)
-            if !actionSpec.name.isEmpty {
-                let name = actionSpec.name
-                let nodeId = spec.id
-                let delegate = self.eventDelegate
-                action = SKAction.sequence([action, SKAction.run { [weak delegate] in
-                    guard let delegate = delegate,
-                          let scene = node.scene as? HypeSKScene else { return }
-                    delegate.spriteScene(scene, didReceiveEvent: .actionFinished(name: name, nodeId: nodeId))
-                }])
-                node.run(action, withKey: name)
-            } else {
-                node.run(action)
-            }
-        }
+        if !preview { runActions(spec.actions, on: node, nodeId: spec.id, repository: repository) }
 
         // Recursively add children
         for childSpec in spec.children {
@@ -546,7 +722,7 @@ final class SceneBridge {
 
     // MARK: - Physics Body
 
-    func buildPhysicsBody(_ spec: PhysicsBodySpec, node: SKNode, nodeSpec: HypeNodeSpec) -> SKPhysicsBody {
+    package func buildPhysicsBody(_ spec: PhysicsBodySpec, node: SKNode, nodeSpec: HypeNodeSpec) -> SKPhysicsBody {
         let size = nodeSpec.size ?? SizeSpec(width: 50, height: 50)
         let body: SKPhysicsBody
         switch spec.bodyType {
@@ -586,7 +762,7 @@ final class SceneBridge {
 
     // MARK: - Actions
 
-    func buildAction(_ spec: ActionSpec, repository: AssetRepository? = nil) -> SKAction {
+    package func buildAction(_ spec: ActionSpec, repository: AssetRepository? = nil) -> SKAction {
         let dur = spec.duration
         switch spec.actionType {
         case .moveTo:
@@ -648,7 +824,7 @@ final class SceneBridge {
             // Change sprite's texture to a named asset
             if let repo = repository, let assetName = spec.parameters["assetName"] {
                 let trimmed = assetName.trimmingCharacters(in: .whitespaces)
-                if let asset = repo.asset(byName: trimmed), let img = NSImage(data: asset.data) {
+                if let asset = repo.asset(byName: trimmed), let img = SceneImage(data: asset.data) {
                     let texture = SKTexture(image: img)
                     return SKAction.setTexture(texture)
                 }
@@ -663,7 +839,7 @@ final class SceneBridge {
                 var textures: [SKTexture] = []
                 for name in frameNames {
                     let trimmed = name.trimmingCharacters(in: .whitespaces)
-                    if let asset = repo.asset(byName: trimmed), let img = NSImage(data: asset.data) {
+                    if let asset = repo.asset(byName: trimmed), let img = SceneImage(data: asset.data) {
                         textures.append(SKTexture(image: img))
                     }
                 }
@@ -703,7 +879,7 @@ final class SceneBridge {
     // MARK: - Transitions
 
     /// Build an SKTransition from a TransitionSpec.
-    func buildTransition(_ spec: TransitionSpec) -> SKTransition {
+    package func buildTransition(_ spec: TransitionSpec) -> SKTransition {
         let dur = spec.duration
         switch spec.type {
         case .fade:            return SKTransition.fade(withDuration: dur)
@@ -732,16 +908,16 @@ final class SceneBridge {
 
     // MARK: - Texture Loading
 
-    func loadTexture(for ref: AssetRef, from repository: AssetRepository) -> SKTexture? {
+    package func loadTexture(for ref: AssetRef, from repository: AssetRepository) -> SKTexture? {
         if let cached = textureCache[ref.id] { return cached }
         guard let asset = repository.asset(byId: ref.id) else { return nil }
-        guard let image = NSImage(data: asset.data) else { return nil }
+        guard let image = SceneImage(data: asset.data) else { return nil }
         let texture = SKTexture(image: image)
         textureCache[ref.id] = texture
         return texture
     }
 
-    func preloadTextures(for spec: SceneSpec, repository: AssetRepository) {
+    package func preloadTextures(for spec: SceneSpec, repository: AssetRepository) {
         for assetID in spec.referencedAssetIDs {
             guard let asset = repository.asset(byId: assetID) else { continue }
             let ref = repository.assetRef(for: asset)
@@ -749,7 +925,7 @@ final class SceneBridge {
         }
     }
 
-    func textureCacheStats(for spec: SceneSpec, repository: AssetRepository) -> SceneTextureCacheStats {
+    package func textureCacheStats(for spec: SceneSpec, repository: AssetRepository) -> SceneTextureCacheStats {
         let referencedAssetIDs = spec.referencedAssetIDs.sorted { $0.uuidString < $1.uuidString }
         let cachedAssetIDs = referencedAssetIDs.filter { textureCache[$0] != nil }
         let missingAssetIDs = referencedAssetIDs.filter { repository.asset(byId: $0) == nil }
@@ -763,11 +939,11 @@ final class SceneBridge {
         )
     }
 
-    func invalidateTexture(for assetId: UUID) {
+    package func invalidateTexture(for assetId: UUID) {
         textureCache.removeValue(forKey: assetId)
     }
 
-    func clearTextureCache() { textureCache.removeAll() }
+    package func clearTextureCache() { textureCache.removeAll() }
 
     // MARK: - Color Conversion
 
@@ -870,11 +1046,15 @@ final class SceneBridge {
         }
     }
 
-    private func nsColor(from hex: String) -> NSColor {
+    private func nsColor(from hex: String) -> SKColor {
+        Self.color(from: hex)
+    }
+
+    static func color(from hex: String) -> SKColor {
         var h = hex.trimmingCharacters(in: .whitespacesAndNewlines)
         if h.hasPrefix("#") { h.removeFirst() }
         guard h.count == 6, let rgb = UInt64(h, radix: 16) else { return .white }
-        return NSColor(
+        return SKColor(
             red: CGFloat((rgb >> 16) & 0xFF) / 255.0,
             green: CGFloat((rgb >> 8) & 0xFF) / 255.0,
             blue: CGFloat(rgb & 0xFF) / 255.0,
@@ -892,7 +1072,7 @@ final class SceneBridge {
     /// simpler text + fontName + fontColor + fontSize path stays in
     /// effect (those properties get clobbered if attributedText is
     /// non-nil with conflicting attributes).
-    static func applyLabelTextStyle(_ label: SKLabelNode, spec: HypeNodeSpec) {
+    package static func applyLabelTextStyle(_ label: SKLabelNode, spec: HypeNodeSpec) {
         guard let raw = spec.textStyle else { return }
         let flags = TextStyleFlags(string: raw)
         if flags.isPlain {
@@ -902,6 +1082,7 @@ final class SceneBridge {
             label.attributedText = nil
             return
         }
+        #if os(macOS)
         // Resolve the font with traits. Apple's NSFontManager
         // respects family + size when toggling traits, so we don't
         // lose the user's font face by switching to system.
@@ -914,9 +1095,18 @@ final class SceneBridge {
         if flags.italic {
             styledFont = NSFontManager.shared.convert(styledFont, toHaveTrait: .italicFontMask)
         }
+        #else
+        let base = UIFont(name: label.fontName ?? "Helvetica", size: label.fontSize)
+            ?? UIFont.systemFont(ofSize: label.fontSize)
+        var traits = base.fontDescriptor.symbolicTraits
+        if flags.bold { traits.insert(.traitBold) }
+        if flags.italic { traits.insert(.traitItalic) }
+        let styledFont = base.fontDescriptor.withSymbolicTraits(traits)
+            .map { UIFont(descriptor: $0, size: label.fontSize) } ?? base
+        #endif
         var attrs: [NSAttributedString.Key: Any] = [
             .font: styledFont,
-            .foregroundColor: label.fontColor ?? NSColor.white,
+            .foregroundColor: label.fontColor ?? SKColor.white,
         ]
         if flags.underline {
             attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -927,3 +1117,4 @@ final class SceneBridge {
         label.attributedText = NSAttributedString(string: spec.text ?? "", attributes: attrs)
     }
 }
+#endif

@@ -1198,7 +1198,7 @@ public struct HypeToolDefinitions {
             "margin": ("string", "Optional edge margin in points. Defaults to HIG metric for the profile.", false),
             "fill_width": ("string", "true to stretch eligible controls across safe content width. Defaults to true.", false),
             "replace_constraints": ("string", "true to replace existing constraints for arranged parts. Defaults to true.", false),
-            "layout_policy": ("string", "Optional stack layout policy to set: fixed, scaleToFit, or stretchToFill.", false),
+            "layout_policy": ("string", "Optional stack layout policy to set: fixed, scaleToFit, stretchToFill, or adaptive.", false),
         ]),
         makeTool(name: "pin_part_to_safe_area", description: """
             Add durable layout constraints from a part to the target safe-area canvas edges. \
@@ -1803,7 +1803,7 @@ public struct HypeToolDefinitions {
             `webAssetsAllowed` toggles the stack's AI web-asset search permission. \
             `runtimeMode` controls whether the stack opens in end-user runtime mode. \
             `runtimeAIProviderPolicy` is automatic, appleFoundationModels, or disabled for deployed runtimes. \
-            `layoutPolicy` is fixed, scaleToFit, or stretchToFill for target-profile layout previews and runtime export. \
+            `layoutPolicy` is fixed, scaleToFit, stretchToFill, or adaptive for target-profile layout previews and runtime export. \
             `aiContextCloudSharingAllowed` controls whether attached AI Context Library snippets \
             may be sent to cloud model providers for this stack. \
             `theme` accepts any theme name from `list_themes`; empty value resets to the fallback theme. \

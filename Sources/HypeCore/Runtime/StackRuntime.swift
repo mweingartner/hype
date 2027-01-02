@@ -508,6 +508,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         var mouseY: Double
         var scriptContext: ScriptDispatchContext?
         var completion: CheckedContinuation<ExecutionResult, Never>?
+        var frames: (partId: UUID, count: Int, playback: SpritePlaybackState)?
     }
 
     private struct RunningDispatch {
@@ -516,6 +517,8 @@ public actor StackRuntime: ScriptRuntimeProviding {
         var targetId: UUID
         var currentCardId: UUID
         var startedAt: Date
+        var presentedByScene: Bool
+        var reportedActivity = false
     }
 
     private enum RequestKind: String {
@@ -574,7 +577,13 @@ public actor StackRuntime: ScriptRuntimeProviding {
 
     private let dispatcher = MessageDispatcher()
     private var configuration: StackRuntimeConfiguration
-    private var document: HypeDocument
+    // A temporary player can share stack and card IDs with a live editor.
+    // All runtime notifications must stay on that player's private center.
+    private nonisolated let notificationCenter: NotificationCenter
+    private var documentRevision: UInt64 = 0
+    private var document: HypeDocument {
+        didSet { documentRevision &+= 1 }
+    }
     private var queue: [QueuedDispatch] = []
     private var isProcessing = false
     private var cancellationRequested = false
@@ -603,7 +612,9 @@ public actor StackRuntime: ScriptRuntimeProviding {
     #endif
     private let networkQueue = DispatchQueue(label: "com.hype.network.runtime")
 
-    public init(document: HypeDocument, configuration: StackRuntimeConfiguration) {
+    public init(document: HypeDocument, configuration: StackRuntimeConfiguration,
+                notificationCenter: NotificationCenter = .default) {
+        self.notificationCenter = notificationCenter
         self.document = document
         self.configuration = configuration
     }
@@ -615,6 +626,13 @@ public actor StackRuntime: ScriptRuntimeProviding {
     public func syncDocument(_ document: HypeDocument) async {
         self.document = document
         await reconcileSavedListeners()
+    }
+
+    /// Apply an input change to the current actor state. Replacing a whole
+    /// document here could roll back a concurrent sprite update and would
+    /// also reconcile saved network listeners on every keystroke.
+    package func updatePlaybackPart(_ updated: Part) {
+        document.updatePart(id: updated.id) { $0 = updated }
     }
 
     public func currentDocument() -> HypeDocument {
@@ -665,6 +683,23 @@ public actor StackRuntime: ScriptRuntimeProviding {
         )
         if !isProcessing {
             await processQueue()
+        }
+    }
+
+    /// Only display-driven updates use this path. An explicit script send,
+    /// lifecycle event or input event remains a single ordinary message.
+    package func dispatchSpriteFrames(
+        _ steps: Int, partId: UUID, sceneId: UUID, cardId: UUID, position: PointSpec, playback: SpritePlaybackState = .init()
+    ) async -> ExecutionResult {
+        guard steps > 0 else { return ExecutionResult(status: .passed) }
+        return await withCheckedContinuation { continuation in
+            queue.append(QueuedDispatch(
+                message: "frameUpdate", params: [String(SpriteFrameClock.interval)],
+                targetId: sceneId, currentCardId: cardId, mouseX: position.x, mouseY: position.y,
+                scriptContext: nil, completion: continuation,
+                frames: (partId, min(steps, SpriteFrameClock.maxSteps), playback)
+            ))
+            if !isProcessing { Task { await self.processQueue() } }
         }
     }
 
@@ -803,7 +838,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
 
     public func navigateToCard(_ cardId: UUID) async {
         await MainActor.run {
-            NotificationCenter.default.post(name: Notification.Name("navigateToCard"), object: cardId)
+            self.notificationCenter.post(name: Notification.Name("navigateToCard"), object: cardId)
         }
         // Give SwiftUI/AppKit a frame boundary to commit and paint
         // the card change before a long-running script emits another
@@ -879,10 +914,13 @@ public actor StackRuntime: ScriptRuntimeProviding {
     }
 
     public func publishDocument(_ updatedDocument: HypeDocument) async {
+        // Present the completed frame once, never a partially updated scene
+        // for each "set the loc" in the same loop.
+        guard currentRunningDispatch?.presentedByScene != true else { return }
         document = updatedDocument
         let stackId = updatedDocument.stack.id
         await MainActor.run {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeDocumentDidChange,
                 object: nil,
                 userInfo: [
@@ -1461,6 +1499,59 @@ public actor StackRuntime: ScriptRuntimeProviding {
         }
     }
 
+    private func perform(_ item: QueuedDispatch, on base: HypeDocument) async -> ExecutionResult {
+        guard let frames = item.frames else {
+            return await dispatch(item, on: base, context: item.scriptContext)
+        }
+
+        let revision = documentRevision
+        let deadline = ContinuousClock.now + .seconds(SpriteFrameClock.interval * Double(SpriteFrameClock.maxSteps))
+        var result = ExecutionResult(status: .passed)
+        for _ in 0..<frames.count {
+            if Task.isCancelled { return ExecutionResult(status: .cancelled) }
+            let snapshot = result.modifiedDocument ?? base
+            guard let part = snapshot.part(byId: frames.partId), part.visible,
+                  let entry = part.spriteAreaSpecModel?.activeSceneEntry,
+                  entry.id == item.targetId, !entry.scene.isPaused else { break }
+            var route = ScriptDispatchContext.sprite(partId: part.id, sceneId: entry.id, scene: entry.scene)
+            route.context.playback = frames.playback
+            var next = await dispatch(item, on: snapshot, context: route.context)
+            if next.modifiedDocument == nil { next.modifiedDocument = result.modifiedDocument }
+            result = next
+            // Yield to the next input after a long wait or a concurrent
+            // edit. Never repeat the handler against a superseded document.
+            guard revision == documentRevision, ContinuousClock.now < deadline,
+                  result.status == .completed || result.status == .passed,
+                  result.navigationTarget == nil, result.projectNavigationTarget == nil,
+                  !result.showAllCards else { break }
+        }
+        return result
+    }
+
+    private func dispatch(_ item: QueuedDispatch, on snapshot: HypeDocument,
+                          context: ScriptDispatchContext?) async -> ExecutionResult {
+        await dispatcher.dispatchAsync(
+            message: item.message,
+            params: item.params,
+            targetId: item.targetId,
+            document: snapshot,
+            currentCardId: item.currentCardId,
+            dialogProvider: configuration.dialogProvider,
+            drawingProvider: configuration.drawingProvider,
+            systemProvider: configuration.systemProvider,
+            hostProvider: configuration.hostProvider,
+            aiProvider: configuration.aiProvider,
+            meshyProvider: configuration.meshyProvider,
+            speechOutputProvider: configuration.speechOutputProvider,
+            appScript: configuration.appScript,
+            mouseX: item.mouseX,
+            mouseY: item.mouseY,
+            scriptContext: context,
+            runtimeProvider: self,
+            fileProvider: configuration.fileProvider
+        )
+    }
+
     private func processQueue() async {
         guard !isProcessing else { return }
         isProcessing = true
@@ -1478,48 +1569,49 @@ public actor StackRuntime: ScriptRuntimeProviding {
                     }
                     break
                 }
+                let sceneOwned = item.frames != nil || (item.scriptContext?.presentedByScene == true && item.completion != nil)
                 currentRunningDispatch = RunningDispatch(
                     id: item.id,
                     message: item.message,
                     targetId: item.targetId,
                     currentCardId: item.currentCardId,
-                    startedAt: Date()
+                    startedAt: Date(),
+                    presentedByScene: sceneOwned
                 )
-                postStatusChange()
+                // Keep Stop available for a stalled handler without making
+                // the editor resync the stack twice per ordinary frame.
+                var activity: Task<Void, Never>?
+                if sceneOwned {
+                    activity = Task {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard !Task.isCancelled, currentRunningDispatch?.id == item.id else { return }
+                        currentRunningDispatch?.reportedActivity = true
+                        postStatusChange()
+                    }
+                } else {
+                    postStatusChange()
+                }
                 let baseDocument = document
+                let revision = documentRevision
                 let task = Task {
-                    await dispatcher.dispatchAsync(
-                        message: item.message,
-                        params: item.params,
-                        targetId: item.targetId,
-                        document: baseDocument,
-                        currentCardId: item.currentCardId,
-                        dialogProvider: configuration.dialogProvider,
-                        drawingProvider: configuration.drawingProvider,
-                        systemProvider: configuration.systemProvider,
-                        hostProvider: configuration.hostProvider,
-                        aiProvider: configuration.aiProvider,
-                        meshyProvider: configuration.meshyProvider,
-                        speechOutputProvider: configuration.speechOutputProvider,
-                        appScript: configuration.appScript,
-                        mouseX: item.mouseX,
-                        mouseY: item.mouseY,
-                        scriptContext: item.scriptContext,
-                        runtimeProvider: self,
-                        fileProvider: configuration.fileProvider
-                    )
+                    await perform(item, on: baseDocument)
                 }
                 currentScriptTask = task
                 let result = await task.value
+                activity?.cancel()
+                let reported = currentRunningDispatch?.reportedActivity == true
                 currentScriptTask = nil
                 currentRunningDispatch = nil
-                postStatusChange()
+                if !sceneOwned || reported { postStatusChange() }
+                // The display owner consumes the scene result directly. Posting
+                // it again would make the editor sync a second snapshot back.
                 let appliedResult = apply(
                     result: result,
                     baseDocument: baseDocument,
-                    postsDocumentChange: batch.count == 1
+                    baseUnchanged: sceneOwned && revision == documentRevision,
+                    postsDocumentChange: !sceneOwned && batch.count == 1
                 )
-                batchDocumentChanged = appliedResult.documentChanged || batchDocumentChanged
+                batchDocumentChanged = (!sceneOwned && appliedResult.documentChanged) || batchDocumentChanged
                 item.completion?.resume(returning: appliedResult.result)
             }
             cancellationRequested = false
@@ -1532,16 +1624,21 @@ public actor StackRuntime: ScriptRuntimeProviding {
     private func apply(
         result: ExecutionResult,
         baseDocument: HypeDocument,
-        postsDocumentChange: Bool = true
+        baseUnchanged: Bool,
+        postsDocumentChange: Bool
     ) -> (result: ExecutionResult, documentChanged: Bool) {
         var returnedResult = result
         var documentChanged = false
         if let modified = result.modifiedDocument {
-            let merge = RuntimeDocumentMerge.applyingRuntimeChanges(
-                runtimeDocument: modified,
-                baseDocument: baseDocument,
-                currentDocument: document
-            )
+            // A three-way comparison encodes every entity. It can find no
+            // concurrent edits if the actor still holds the original base.
+            let merge = baseUnchanged
+                ? RuntimeDocumentMerge.preservingCurrentOnlyEntities(
+                    runtimeDocument: modified, currentDocument: document
+                )
+                : RuntimeDocumentMerge.applyingRuntimeChanges(
+                    runtimeDocument: modified, baseDocument: baseDocument, currentDocument: document
+                )
             document = merge.document
             returnedResult.modifiedDocument = merge.document
             documentChanged = true
@@ -1550,16 +1647,16 @@ public actor StackRuntime: ScriptRuntimeProviding {
             }
         }
         if result.showAllCards {
-            NotificationCenter.default.post(name: Notification.Name("showAllCards"), object: nil)
+            self.notificationCenter.post(name: Notification.Name("showAllCards"), object: nil)
         }
         if let navTarget = result.navigationTarget {
             Task { @MainActor in
-                NotificationCenter.default.post(name: Notification.Name("navigateToCard"), object: navTarget)
+                self.notificationCenter.post(name: Notification.Name("navigateToCard"), object: navTarget)
             }
         }
         if let projectTarget = result.projectNavigationTarget {
             Task { @MainActor in
-                NotificationCenter.default.post(name: .navigateToProjectTarget, object: projectTarget)
+                self.notificationCenter.post(name: .navigateToProjectTarget, object: projectTarget)
             }
         }
         if let err = result.error {
@@ -1572,7 +1669,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
                 userInfo["objectId"] = objectId
             }
             DispatchQueue.main.async {
-                NotificationCenter.default.post(name: Notification.Name("showScriptError"), object: nil, userInfo: userInfo)
+                self.notificationCenter.post(name: Notification.Name("showScriptError"), object: nil, userInfo: userInfo)
             }
         }
         return (returnedResult, documentChanged)
@@ -1582,7 +1679,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
         let stackId = document.stack.id
         let updatedDocument = document
         DispatchQueue.main.async {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeDocumentDidChange,
                 object: nil,
                 userInfo: [
@@ -1596,7 +1693,7 @@ public actor StackRuntime: ScriptRuntimeProviding {
     private func postStatusChange() {
         let stackId = document.stack.id
         DispatchQueue.main.async {
-            NotificationCenter.default.post(
+            self.notificationCenter.post(
                 name: .stackRuntimeStatusDidChange,
                 object: nil,
                 userInfo: [

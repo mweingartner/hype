@@ -323,7 +323,7 @@ public enum HIGLayoutCatalog {
 
         if let layoutPolicy, !layoutPolicy.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             guard let parsed = TargetLayoutPolicy.parse(layoutPolicy) else {
-                return "Invalid layout_policy '\(layoutPolicy)'. Valid: fixed, scaleToFit, stretchToFill."
+                return "Invalid layout_policy '\(layoutPolicy)'. Valid: fixed, scaleToFit, stretchToFill, adaptive."
             }
             // Clamp the explicitly-provided policy through the single owner rule.
             document.stack.deploymentTargets.layoutPolicy =
@@ -403,6 +403,13 @@ public enum HIGLayoutCatalog {
             .filter { !$0.isEmpty }
     }
 
+    /// Structured results for preview and deployment. Invisible parts still
+    /// participate in constraints but have no hit target on this card.
+    public static func issues(document: HypeDocument, cardId: UUID, profile: HypeDeviceProfile) -> [HIGLayoutIssue] {
+        validate(parts: document.effectivePartsForCard(cardId).filter(\.visible),
+                 document: document, currentCardId: cardId, profile: profile, allowFullBleed: false)
+    }
+
     private static func validate(
         parts: [Part],
         document: HypeDocument,
@@ -459,23 +466,35 @@ public enum HIGLayoutCatalog {
                 }
             }
 
-            if isTextBearing(part.partType), part.textSize > 0, part.textSize < metrics.minimumTextSize - 0.5 {
+            let displayedTextSize = max(8, part.textSize * resolution.textScale)
+            if isTextBearing(part.partType), part.textSize > 0, displayedTextSize < metrics.minimumTextSize - 0.5 {
                 issues.append(HIGLayoutIssue(
                     severity: .warning,
                     profileId: profile.id,
                     partName: part.name,
                     partType: part.partType,
-                    message: "text size \(format(part.textSize)) is below platform body-text guidance \(format(metrics.minimumTextSize)) pt"
+                    message: "text size \(format(displayedTextSize)) is below platform body-text guidance \(format(metrics.minimumTextSize)) pt"
                 ))
             }
         }
 
-        let interactiveParts = parts.filter { isInteractive($0.partType) }
-        for i in 0..<interactiveParts.count {
-            for j in (i + 1)..<interactiveParts.count {
-                let a = interactiveParts[i]
-                let b = interactiveParts[j]
-                guard let ag = resolution.geometries[a.id], let bg = resolution.geometries[b.id] else { continue }
+        let adaptive = resolution.layoutPolicy == .adaptive
+        let visible = parts.filter { $0.visible && (adaptive || isInteractive($0.partType)) }
+        for (i, a) in visible.enumerated() {
+            for b in visible.dropFirst(i + 1) {
+                let first = isInteractive(a.partType), second = isInteractive(b.partType)
+                guard first || second, let ag = resolution.geometries[a.id],
+                      let bg = resolution.geometries[b.id] else { continue }
+                if adaptive && AdaptiveSpacing.newOverlap(a, b, ag, bg) {
+                    let names = [a, b].map { $0.name.isEmpty ? $0.partType.rawValue : $0.name }
+                    issues.append(HIGLayoutIssue(
+                        severity: .warning, profileId: profile.id,
+                        partName: names.joined(separator: " / "), partType: first ? a.partType : b.partType,
+                        message: "These parts still overlap in Adaptive. Check their pins or make more room in Edit."
+                    ))
+                    continue
+                }
+                guard first && second else { continue }
                 let distance = rectDistance(ag, bg)
                 if distance < metrics.defaultSpacing - 0.5 {
                     issues.append(HIGLayoutIssue(
@@ -542,7 +561,7 @@ public enum HIGLayoutCatalog {
         let safeWidth = max(1, Double(profile.width) - profile.safeArea.left - profile.safeArea.right)
         let safeHeight = max(1, Double(profile.height) - profile.safeArea.top - profile.safeArea.bottom)
         switch policy {
-        case .fixed:
+        case .fixed, .adaptive:
             return (1, 1)
         case .scaleToFit:
             let scale = min(safeWidth / max(1, sourceWidth), safeHeight / max(1, sourceHeight))
@@ -772,7 +791,7 @@ public enum HIGLayoutCatalog {
         }
     }
 
-    private static func isInteractive(_ type: PartType) -> Bool {
+    static func isInteractive(_ type: PartType) -> Bool {
         switch type {
         case .button, .field, .webpage, .video, .calendar, .pdf, .map, .colorWell,
              .stepper, .slider, .toggle, .segmented, .audioRecorder, .scene3D,

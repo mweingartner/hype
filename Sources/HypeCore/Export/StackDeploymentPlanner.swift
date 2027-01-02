@@ -100,7 +100,7 @@ public struct StackDeploymentPlanner: Sendable {
             HypeDeploymentPlan(
                 kind: kind(for: platform),
                 platform: platform,
-                profile: HypeDeviceProfileCatalog.defaultProfile(for: platform),
+                profile: document.stack.deploymentProfile(for: platform),
                 runtimeOnly: true,
                 includesAuthoringUI: false,
                 stackName: document.stack.name,
@@ -128,7 +128,7 @@ public struct StackDeploymentPlanner: Sendable {
 
     public func validate(document: HypeDocument, for plan: HypeDeploymentPlan) -> HypeDeploymentValidationReport {
         let issues = document.parts.compactMap { part -> HypeDeploymentValidationIssue? in
-            let support = PartAvailabilityCatalog.support(for: part.partType, on: plan.platform)
+            let support = TargetRuntimeAdapterCatalog.standaloneSupport(for: part.partType, on: plan.platform)
             guard !support.availability.isUsable else { return nil }
             let reason = support.reason.isEmpty
                 ? "\(part.partType.rawValue) controls are not supported on \(plan.platform.displayName)."

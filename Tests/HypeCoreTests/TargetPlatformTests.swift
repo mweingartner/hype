@@ -39,11 +39,11 @@ struct TargetPlatformTests {
     func partAvailabilityUsesStrictIntersection() {
         #expect(PartAvailabilityCatalog.supports(.button, across: [.macOS, .iPhone, .iPad, .tvOS]))
         #expect(!PartAvailabilityCatalog.supports(.spriteArea, across: [.macOS, .iPhone, .iPad, .tvOS]))
-        #expect(!PartAvailabilityCatalog.supports(.spriteArea, across: [.iPhone]))
+        #expect(PartAvailabilityCatalog.supports(.spriteArea, across: [.iPhone, .iPad]))
         #expect(!PartAvailabilityCatalog.supports(.field, across: [.macOS, .tvOS]))
         #expect(!PartAvailabilityCatalog.supports(.audioRecorder, across: [.iPhone, .tvOS]))
         #expect(PartAvailabilityCatalog.supports(.pdf, across: [.macOS, .iPhone, .iPad]))
-        #expect(PartAvailabilityCatalog.unsupportedReasons(for: .spriteArea, across: [.iPhone]).first?.contains("SpriteKit runtime bridge") == true)
+        #expect(PartAvailabilityCatalog.unsupportedReasons(for: .spriteArea, across: [.iPhone, .iPad]).isEmpty)
     }
 
     @Test("target availability does not overpromise standalone runtime adapters")
@@ -55,7 +55,7 @@ struct TargetPlatformTests {
         }
         #expect(TargetRuntimeAdapterCatalog.supportedPartTypes(on: .iPad).contains(.map))
         #expect(TargetRuntimeAdapterCatalog.supportedPartTypes(on: .iPad).contains(.pianoKeyboard))
-        #expect(!TargetRuntimeAdapterCatalog.supportedPartTypes(on: .iPad).contains(.spriteArea))
+        #expect(TargetRuntimeAdapterCatalog.supportedPartTypes(on: .iPad).contains(.spriteArea))
         #expect(!TargetRuntimeAdapterCatalog.supportedPartTypes(on: .iPad).contains(.audioRecorder))
     }
 
@@ -143,9 +143,9 @@ struct TargetPlatformTests {
         let resolution = LayoutResolver().resolve(parts: [part], constraints: [constraint], profile: profile)
         let geometry = try #require(resolution.geometries[part.id])
 
-        #expect(resolution.safeContentLeft == 90)
-        #expect(resolution.safeContentWidth == 1740)
-        #expect(geometry.left == 90.0 + 1740.0 - 20.0 - 88.0)
+        #expect(resolution.safeContentLeft == 80)
+        #expect(resolution.safeContentWidth == 1760)
+        #expect(geometry.left == 80.0 + 1760.0 - 20.0 - 88.0)
     }
 
     @Test("layout resolver scales authored card into target safe area")
@@ -544,12 +544,14 @@ struct TargetPlatformTests {
         #expect(shellSource.contains("GeometryReader { proxy in"))
         #expect(shellSource.contains("runtimeProfile(baseProfile: baseProfile, proxy: proxy)"))
         #expect(shellSource.contains("HypeSafeAreaInsets("))
-        #expect(shellSource.contains("LayoutResolver().resolve"))
+        #expect(shellSource.contains("proxy.size.width + insets.leading + insets.trailing"))
+        #expect(shellSource.contains(".offset(x: -liveProfile.safeArea.left, y: -liveProfile.safeArea.top)"))
+        #expect(runtimeAdapterSource.contains("TargetRuntimePartView"))
         #expect(shellSource.contains("profileId: \"iphone-portrait\""))
         #expect(shellSource.contains("StackRuntimeRegistry.shared.runtime"))
         #expect(shellSource.contains("StackRuntimeConfiguration(systemProvider: systemProvider)"))
         #expect(shellSource.contains("dispatchAndWait("))
-        #expect(shellSource.contains("TargetRuntimePartView"))
+        #expect(shellSource.contains("TargetCardSurface"))
         #expect(shellSource.contains("HypeRuntimeSystemProvider"))
         #expect(shellSource.contains("AVAudioPlayer"))
         #expect(!shellSource.contains(".frame(width: CGFloat(profile.width), height: CGFloat(profile.height))"))
@@ -639,9 +641,9 @@ struct TargetPlatformTests {
         let package = try buildAllAdvertisedRuntimeControlPackage(platform: .iPad, stackName: "All iPad Controls")
 
         #expect(package.manifest.platform == .iPad)
-        #expect(package.manifest.unsupportedPartTypes.contains(PartType.spriteArea.rawValue))
+        #expect(package.manifest.supportedPartTypes.contains(PartType.spriteArea.rawValue))
         #expect(package.manifest.unsupportedPartTypes.contains(PartType.audioRecorder.rawValue))
-        #expect(package.shellSource.contains("TargetRuntimePartView"))
+        #expect(package.shellSource.contains("TargetCardSurface"))
         #expect(package.shellSource.contains("onPartChanged"))
         #expect(package.shellSource.contains("updatePart("))
         #expect(package.shellSource.contains("syncDocument(document)"))
@@ -654,7 +656,7 @@ struct TargetPlatformTests {
         #expect(package.manifest.platform == .iPhone)
         #expect(package.projectFile.contains("TARGETED_DEVICE_FAMILY = \"1\""))
         #expect(package.projectFile.contains("SDKROOT = iphoneos"))
-        #expect(package.shellSource.contains("TargetRuntimePartView"))
+        #expect(package.shellSource.contains("TargetCardSurface"))
     }
 
     @Test("runtime package builder exports every advertised tvOS runtime control")
@@ -668,7 +670,7 @@ struct TargetPlatformTests {
         #expect(package.projectFile.contains("SUPPORTED_PLATFORMS = \"appletvos appletvsimulator\""))
         #expect(package.simulatorBuildScript.contains("generic/platform=tvOS Simulator"))
         #expect(!package.manifest.supportedPartTypes.contains(PartType.field.rawValue))
-        #expect(package.shellSource.contains("TargetRuntimePartView"))
+        #expect(package.shellSource.contains("TargetCardSurface"))
     }
 
     private func buildAllAdvertisedRuntimeControlPackage(
@@ -747,7 +749,8 @@ struct TargetPlatformTests {
         )
 
         #expect(Set(supported.map(\.rawValue)).isSubset(of: Set(package.manifest.supportedPartTypes)))
-        #expect(package.manifest.unsupportedPartTypes.contains(PartType.spriteArea.rawValue))
+        #expect(package.manifest.supportedPartTypes.contains(PartType.spriteArea.rawValue) == (platform != .tvOS))
+        #expect(package.manifest.unsupportedPartTypes.contains(PartType.spriteArea.rawValue) == (platform == .tvOS))
         #expect(package.manifest.unsupportedPartTypes.contains(PartType.audioRecorder.rawValue))
         return (package.manifest, shellSource, projectFile, simulatorBuildScript)
     }

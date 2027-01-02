@@ -483,6 +483,7 @@ private struct TargetRuntimePianoKeyboardView<SystemProviderType: SystemProvider
     let part: Part
     let document: HypeDocument
     let systemProvider: SystemProviderType
+    let preview: Bool
     @State private var activeNote: String?
 
     var body: some View {
@@ -521,7 +522,8 @@ private struct TargetRuntimePianoKeyboardView<SystemProviderType: SystemProvider
                     .onEnded { _ in
                         activeNote = nil
                         Task { await systemProvider.stopSustainedMusicNotes(forPart: part.id) }
-                    }
+                    },
+                including: preview ? .none : .all
             )
             #endif
         }
@@ -843,6 +845,8 @@ public typealias TargetRuntimePartMutationHandler = @Sendable (Part, String?) as
 public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
     public let part: Part
     public let geometry: PartResolvedGeometry?
+    private let textScale: Double
+    private let preview: Bool
     public let document: HypeDocument
     public let systemProvider: SystemProviderType
     public let onPartChanged: TargetRuntimePartMutationHandler
@@ -858,11 +862,15 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
         geometry: PartResolvedGeometry?,
         document: HypeDocument,
         systemProvider: SystemProviderType,
+        textScale: Double = 1,
+        preview: Bool = false,
         onPartChanged: @escaping TargetRuntimePartMutationHandler,
         onMouseUp: @escaping @Sendable (Part) async -> Void
     ) {
         self.part = part
         self.geometry = geometry
+        self.textScale = textScale
+        self.preview = preview
         self.document = document
         self.systemProvider = systemProvider
         self.onPartChanged = onPartChanged
@@ -870,22 +878,52 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
     }
 
     public var body: some View {
-        content
-            .frame(width: CGFloat(width), height: CGFloat(height))
-            .position(x: CGFloat(left + width / 2), y: CGFloat(top + height / 2))
+        Group {
+            if part.partType == .spriteArea {
+                // The live surface and its input buttons have distinct labels.
+                content
+            } else {
+                Group {
+                    if preview && needsRuntime {
+                        ZStack {
+                            Color.secondary.opacity(0.12)
+                            Text("\(part.partType.rawValue) · Run to view").font(.caption).lineLimit(2)
+                        }
+                    } else {
+                        content
+                    }
+                }
+                .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
+            }
+        }
+            .frame(width: max(0, width), height: max(0, height))
+            .clipped()
+            .contentShape(Rectangle())
             .rotationEffect(.degrees(part.rotation))
+            .offset(x: left, y: top)
             .opacity(part.visible ? 1 : 0)
             .allowsHitTesting(part.visible && part.enabled)
-            .accessibilityLabel(part.name.isEmpty ? part.partType.rawValue : part.name)
+    }
+
+    /// Suppressing hits alone would still instantiate web, media and map
+    /// views, which can load external data or begin playback on appearance.
+    private var needsRuntime: Bool {
+        switch part.partType {
+        case .webpage, .video, .pdf, .map, .scene3D, .musicPlayer, .musicMixer,
+             .stepSequencer, .appleMusicBrowser: true
+        default: false
+        }
     }
 
     @ViewBuilder
     private var content: some View {
         switch part.partType {
         case .button, .toggle, .link, .menu:
-            TargetRuntimeButtonView(part: part, onPartChanged: onPartChanged, onMouseUp: onMouseUp)
+            TargetRuntimeButtonView(part: part, textScale: textScale, onPartChanged: onPartChanged, onMouseUp: onMouseUp)
         case .field, .searchField:
-            TargetRuntimeFieldView(part: part, onPartChanged: onPartChanged)
+            TargetRuntimeFieldView(part: part, textScale: textScale, preview: preview,
+                                   adaptive: document.stack.deploymentTargets.layoutPolicy == .adaptive,
+                                   onPartChanged: onPartChanged)
         case .shape:
             TargetRuntimeShapeView(part: part)
         case .webpage:
@@ -915,7 +953,8 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
         case .musicPlayer:
             TargetRuntimeMusicPlayerView(part: part, document: document, systemProvider: systemProvider)
         case .pianoKeyboard:
-            TargetRuntimePianoKeyboardView(part: part, document: document, systemProvider: systemProvider)
+            // Key geometry is local. Only the runtime installs an active gesture.
+            TargetRuntimePianoKeyboardView(part: part, document: document, systemProvider: systemProvider, preview: preview)
         case .stepSequencer:
             TargetRuntimeStepSequencerView(part: part, document: document, systemProvider: systemProvider)
         case .musicMixer:
@@ -928,7 +967,13 @@ public struct TargetRuntimePartView<SystemProviderType: SystemProvider>: View {
             TargetRuntimeGaugeView(part: part)
         case .divider:
             TargetRuntimeDividerView(part: part)
-        case .spriteArea, .audioRecorder, .musicQueue, .unknown:
+        case .spriteArea:
+            #if os(iOS) || os(macOS)
+            TargetSpriteAreaView(part: part, document: document, size: CGSize(width: width, height: height))
+            #else
+            TargetRuntimeUnsupportedView(part: part)
+            #endif
+        case .audioRecorder, .musicQueue, .unknown:
             TargetRuntimeUnsupportedView(part: part)
         }
     }
@@ -953,9 +998,13 @@ private struct TargetRuntimeUnsupportedView: View {
 
 private struct TargetRuntimeButtonView: View {
     let part: Part
+    let textScale: Double
     let onPartChanged: TargetRuntimePartMutationHandler
     let onMouseUp: @Sendable (Part) async -> Void
     @Environment(\.openURL) private var openURL
+    #if os(tvOS)
+    @FocusState private var focused: Bool
+    #endif
 
     private var label: String {
         let value = part.showName ? part.name : part.textContent
@@ -1029,7 +1078,7 @@ private struct TargetRuntimeButtonView: View {
             HStack(spacing: 8) {
                 indicatorMark(shape: shape)
                 Text(label)
-                    .font(.system(size: max(8, part.textSize)))
+                    .font(.system(size: max(8, part.textSize * textScale)))
                     .foregroundStyle(textColor)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -1072,14 +1121,32 @@ private struct TargetRuntimeButtonView: View {
     }
 
     private func styledButton(kind: TargetRuntimeButtonRenderKind) -> some View {
-        Button(label) { dispatchMouseUp(part) }
-            .buttonStyle(.plain)
-            .font(.system(size: max(8, part.textSize), weight: kind == .prominentDefault ? .semibold : .regular))
-            .foregroundStyle(buttonForeground(kind: kind))
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, kind == .transparent ? 0 : 8)
-            .background(buttonBackground(kind: kind))
-            .shadow(color: kind == .shadow ? .black.opacity(0.28) : .clear, radius: 3, x: 2, y: 2)
+        Button {
+            dispatchMouseUp(part)
+        } label: {
+            Text(label)
+                .font(.system(size: max(8, part.textSize * textScale), weight: kind == .prominentDefault ? .semibold : .regular))
+                .foregroundStyle(buttonForeground(kind: kind))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .padding(.horizontal, kind == .transparent ? 0 : 8 * textScale)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(buttonBackground(kind: kind))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        #if os(tvOS)
+        .focused($focused)
+        .overlay {
+            if focused {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(Color.white, lineWidth: 3)
+                    .padding(4)
+                    .allowsHitTesting(false)
+            }
+        }
+        #endif
+        .shadow(color: kind == .shadow ? .black.opacity(0.28) : .clear, radius: 3, x: 2, y: 2)
     }
 
     @ViewBuilder
@@ -1125,7 +1192,7 @@ private struct TargetRuntimeButtonView: View {
     }
 
     private var accentColor: Color {
-        Color.accentColor
+        Color(red: 0.0, green: 0.36, blue: 0.82)
     }
 
     private var textColor: Color {
@@ -1161,19 +1228,26 @@ private struct TargetRuntimeButtonView: View {
 
 private struct TargetRuntimeFieldView: View {
     let part: Part
+    let textScale: Double
+    let preview: Bool
+    let adaptive: Bool
     let onPartChanged: TargetRuntimePartMutationHandler
 
     var body: some View {
         Group {
             #if os(tvOS)
-            Text(part.textContent.isEmpty ? part.name : part.textContent)
+            Text(verbatim: part.fieldStyle == .secure ? maskedText : (part.textContent.isEmpty ? part.name : part.textContent))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
                 .padding(part.wideMargins ? 10 : 5)
                 .overlay(fieldBorder)
             #else
-            if part.lockText {
-                Text(part.textContent)
+            if part.fieldStyle == .secure && (preview || part.lockText) {
+                Text(verbatim: maskedText)
+                    .lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+                    .padding(part.wideMargins ? 10 : 5)
+            } else if part.lockText {
+                lockedText
                     .padding(part.wideMargins ? 10 : 5)
             } else if part.fieldStyle == .secure {
                 SecureField(part.name.isEmpty ? "Text" : part.name, text: fieldBinding(message: nil))
@@ -1186,10 +1260,21 @@ private struct TargetRuntimeFieldView: View {
                     .onSubmit { dispatch("searchSubmitted") }
                     .padding(4)
             } else if part.fieldStyle == .scrolling || (!part.dontWrap && part.height > 64) {
-                TextEditor(text: fieldBinding(message: nil))
-                    .scrollContentBackground(.hidden)
-                    .padding(part.wideMargins ? 8 : 2)
-                    .overlay(fieldBorder)
+                // Native editors cannot draw in a static preview capture.
+                // Mirror the editor's resting content without a live binding.
+                Group {
+                    if preview {
+                        Text(verbatim: part.textContent)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(5)
+                    } else {
+                        TextEditor(text: fieldBinding(message: nil))
+                            .scrollContentBackground(.hidden)
+                    }
+                }
+                .padding(part.wideMargins ? 8 : 2)
+                .overlay(fieldBorder)
             } else {
                 TextField(part.name.isEmpty ? "Text" : part.name, text: fieldBinding(message: nil))
                     .textFieldStyle(.roundedBorder)
@@ -1198,10 +1283,40 @@ private struct TargetRuntimeFieldView: View {
             }
             #endif
         }
-        .font(.system(size: max(8, part.textSize)))
+        .font(.system(size: max(8, part.textSize * textScale)))
         .foregroundStyle(part.fontColor.isEmpty ? Color.primary : Color(hex: part.fontColor))
         .background(fieldBackground)
     }
+
+    // Match the authoring renderer even when a secure field is read-only.
+    private var maskedText: String {
+        String(repeating: "●", count: part.textContent.prefix(50).count)
+    }
+
+    #if !os(tvOS)
+    @ViewBuilder private var lockedText: some View {
+        let text = Text(verbatim: part.textContent)
+        if adaptive && !part.dontWrap {
+            let paragraph = text.fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: alignment)
+            // Only introduce a scroll target when even the final, repaired
+            // frame cannot show every line. Preview shows the same first page.
+            ViewThatFits(in: .vertical) {
+                paragraph
+                if preview {
+                    GeometryReader { _ in paragraph }
+                } else {
+                    ScrollView { paragraph }
+                        .scrollIndicatorsFlash(onAppear: true)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+            .clipped()
+        } else {
+            text.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        }
+    }
+    #endif
 
     private var alignment: Alignment {
         switch part.textAlign {
@@ -2600,7 +2715,7 @@ private let targetRuntimeMonthFormatter: DateFormatter = {
 private var targetRuntimeCalendarChromeColor: Color {
     #if os(macOS)
     Color(nsColor: .controlBackgroundColor).opacity(0.72)
-    #elseif canImport(UIKit)
+    #elseif canImport(UIKit) && !os(tvOS)
     Color(uiColor: .secondarySystemBackground).opacity(0.72)
     #else
     Color.gray.opacity(0.12)
@@ -2610,7 +2725,7 @@ private var targetRuntimeCalendarChromeColor: Color {
 private var targetRuntimeCalendarPanelColor: Color {
     #if os(macOS)
     Color(nsColor: .textBackgroundColor).opacity(0.82)
-    #elseif canImport(UIKit)
+    #elseif canImport(UIKit) && !os(tvOS)
     Color(uiColor: .systemBackground).opacity(0.82)
     #else
     Color.white.opacity(0.82)

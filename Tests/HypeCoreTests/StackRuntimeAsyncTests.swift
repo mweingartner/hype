@@ -316,6 +316,47 @@ private func waitUntil(
 /// serialization for all of them is acceptable.
 @Suite("StackRuntime async + networking", .serialized)
 struct StackRuntimeAsyncTests {
+    @Test("Scheduled frames yield to concurrent input without publishing partial edits")
+    func spriteFrameConcurrentEdit() async throws {
+        let clock = GatedClock()
+        var doc = HypeDocument.newDocument()
+        let card = doc.cards[0].id
+        let scene = SceneSpec(script: """
+            on frameUpdate
+              put "a" after field "output"
+              if field "output" is "a" then
+                wait 1 second
+              end if
+              put "b" after field "output"
+            end frameUpdate
+            """)
+        let spec = SpriteAreaSpec(scene: scene, fallbackSize: scene.size)
+        var area = Part(partType: .spriteArea, cardId: card, name: "area")
+        area.setSpriteAreaSpec(spec)
+        doc.addPart(area)
+        let field = Part(partType: .field, cardId: card, name: "output")
+        doc.addPart(field)
+        var input = Part(partType: .field, cardId: card, name: "input")
+        doc.addPart(input)
+        let probe = RuntimeDocumentPublishProbe(stackId: doc.stack.id, fieldId: field.id)
+        let runtime = StackRuntime(document: doc, configuration: runtimeConfiguration(clock: clock))
+        let task = Task { [partId = area.id] in
+            await runtime.dispatchSpriteFrames(4, partId: partId, sceneId: spec.activeSceneID,
+                                               cardId: card, position: PointSpec())
+        }
+        let waiting = await waitUntil { await clock.sleeps == [1] }
+        #expect(waiting)
+        #expect(probe.texts().isEmpty)
+        input.textContent = "edited"
+        await runtime.updatePlaybackPart(input)
+        await clock.releaseAll()
+        let result = await task.value
+        #expect(result.modifiedDocument?.part(byId: field.id)?.textContent == "ab")
+        #expect(result.modifiedDocument?.part(byId: input.id)?.textContent == "edited")
+        #expect(await clock.sleeps == [1])
+        await runtime.shutdown()
+    }
+
     @Test("wait uses the runtime clock instead of blocking the thread")
     func waitUsesRuntimeClock() async {
         let clock = RecordingClock()

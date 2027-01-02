@@ -220,6 +220,34 @@ struct InterpreterFuzzNoCrashTests {
 @Suite("Interpreter metamorphic relations", .serialized)
 struct InterpreterMetamorphicTests {
 
+    @Test("Sprite shape type keyword and literal agree", arguments: ["circle", "rect", "ellipse"])
+    func shapeTypeKeyword(kind: String) throws {
+        for spelling in ["type \(kind)", "TyPe \(kind)", "type \"\(kind)\""] {
+            var lexer = Lexer(source: "on t\ncreate shape \"trail\" with \(spelling)\nend t")
+            var parser = Parser(tokens: lexer.tokenize())
+            let script = try parser.parse()
+            guard case .createShape(_, _, .literal(let type)) = script.handlers.first?.body.first else {
+                Issue.record("Missing shape type for \(spelling)")
+                continue
+            }
+            #expect(type == kind)
+        }
+        #expect(evalExpr("keyIsDown(\"\(kind)\")") == "false")
+    }
+
+    // Time is deliberately excluded from replay-based fuzzing. Bound each
+    // spelling by the same host clock instead of comparing successive reads.
+    @Test("Millisecond clocks agree with Unix time and respect local shadowing")
+    func millisecondClock() throws {
+        for source in ["the milliseconds", "milliseconds()", "milliseconds", "the MilliSeconds"] {
+            let start = Int64(Date().timeIntervalSince1970 * 1000)
+            let read = try #require(evalExpr(source).flatMap { Int64($0) })
+            let end = Int64(Date().timeIntervalSince1970 * 1000)
+            #expect(read >= start && read <= end)
+        }
+        #expect(execHandler("on t\nput 71 into milliseconds\nreturn milliseconds\nend t")?.value == "71")
+    }
+
     /// x + 0 == x  (additive identity), for integers.
     @Test("additive identity: x + 0 == x", arguments: 0..<120)
     func additiveIdentity(seed: Int) {

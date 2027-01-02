@@ -1,7 +1,7 @@
 #!/bin/bash
 #
 # mpd test-gate wrapper. Runs the reliable Swift test subset for this machine
-# (Xcode-beta toolchain; serial; the HypeTests target is headless-unsafe so it
+# (selected Xcode toolchain; serial; the HypeTests target is headless-unsafe so it
 # is compiled but not executed — see .githooks/pre-push and AGENTS.md), then
 # emits a libtest-style "N passed" summary line that mpd's pass-count parser
 # recognizes. Swift Testing prints "Test run with N tests ... passed", where the
@@ -12,7 +12,7 @@
 set -uo pipefail
 
 LOG="$(mktemp)"
-DEVELOPER_DIR=/Applications/Xcode-beta.app/Contents/Developer \
+HYPE_COMPILE_EXPORTS=1 DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}" \
   swift test --no-parallel --filter HypeCoreTests --filter HypeCLITests \
     --filter AppLaunchStateTests >"$LOG" 2>&1
 ec=$?

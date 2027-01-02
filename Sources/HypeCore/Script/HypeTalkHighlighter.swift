@@ -94,7 +94,7 @@ public struct HypeTalkHighlighter: Sendable {
             "short", "name", "number", "visible", "loc", "location", "textColor", "fillColor",
             "forward", "back", "right", "left", "setHeading", "setPos", "penUp", "penDown",
             "setPenColor", "setPenWidth", "setFillColor", "beginFill", "endFill", "circle", "arc",
-            "dot", "clearScreen", "turtle", "seconds", "ticks", "empty", "return", "space",
+            "dot", "clearScreen", "turtle", "seconds", "milliseconds", "ticks", "empty", "return", "space",
             "quote", "comma", "true", "false", "lines", "words", "items", "chars", "cards",
         ]
         var seen = Set<String>()

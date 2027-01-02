@@ -295,11 +295,11 @@ public struct TargetRuntimePackageBuilder {
 
     private func makeManifest(for document: HypeDocument, plan: HypeDeploymentPlan) -> HypeRuntimePackageManifest {
         let supported = PartType.allCases
-            .filter { PartAvailabilityCatalog.support(for: $0, on: plan.platform).availability.isUsable }
+            .filter { TargetRuntimeAdapterCatalog.standaloneSupport(for: $0, on: plan.platform).availability.isUsable }
             .map(\.rawValue)
             .sorted()
         let unsupported = PartType.allCases
-            .filter { !PartAvailabilityCatalog.support(for: $0, on: plan.platform).availability.isUsable }
+            .filter { !TargetRuntimeAdapterCatalog.standaloneSupport(for: $0, on: plan.platform).availability.isUsable }
             .map(\.rawValue)
             .sorted()
         return HypeRuntimePackageManifest(
@@ -323,17 +323,17 @@ public struct TargetRuntimePackageBuilder {
             requiredEntitlements: requiredEntitlements(for: document, plan: plan),
             bundleIdentifier: bundleIdentifier(stackName: document.stack.name, platform: plan.platform),
             appTargetName: appTargetName(stackName: document.stack.name, platform: plan.platform),
-            xcodeProjectPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/HypeRuntimeApp.xcodeproj" : nil,
-            simulatorBuildScriptPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/build-ios-simulator.sh" : nil,
-            deviceBuildScriptPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/build-ios-device.sh" : nil,
-            deviceDeployScriptPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/deploy-ios-device.sh" : nil,
-            deploymentPreflightScriptPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/preflight-ios-deployment.sh" : nil,
+            xcodeProjectPath: "\(Self.shellDirectoryName)/HypeRuntimeApp.xcodeproj",
+            simulatorBuildScriptPath: isSimulatorPlatform(plan.platform) ? "\(Self.shellDirectoryName)/build-ios-simulator.sh" : nil,
+            deviceBuildScriptPath: isSimulatorPlatform(plan.platform) ? "\(Self.shellDirectoryName)/build-ios-device.sh" : nil,
+            deviceDeployScriptPath: isSimulatorPlatform(plan.platform) ? "\(Self.shellDirectoryName)/deploy-ios-device.sh" : nil,
+            deploymentPreflightScriptPath: isSimulatorPlatform(plan.platform) ? "\(Self.shellDirectoryName)/preflight-ios-deployment.sh" : nil,
             archiveScriptPath: isIOSRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/archive-ios.sh" : nil,
             exportArchiveScriptPath: isIOSRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/export-ios-archive.sh" : nil,
             testFlightUploadScriptPath: isIOSRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/upload-testflight.sh" : nil,
             deploymentDiagnosticsPath: "\(Self.shellDirectoryName)/DeploymentDiagnostics.json",
-            privacyManifestPath: isGeneratedAppleRuntimePlatform(plan.platform) ? "\(Self.shellDirectoryName)/PrivacyInfo.xcprivacy" : nil,
-            minimumOSVersion: isGeneratedAppleRuntimePlatform(plan.platform) ? "17.0" : nil,
+            privacyManifestPath: "\(Self.shellDirectoryName)/PrivacyInfo.xcprivacy",
+            minimumOSVersion: plan.platform == .macOS ? "15.0" : "17.0",
             deviceFamilies: deviceFamilies(for: plan.platform)
         )
     }
@@ -373,9 +373,7 @@ public struct TargetRuntimePackageBuilder {
         try encoder.encode(diagnostics).write(to: shellDir.appendingPathComponent("DeploymentDiagnostics.json"), options: [.atomic])
         generatedFiles.append("\(Self.shellDirectoryName)/DeploymentDiagnostics.json")
 
-        if isGeneratedAppleRuntimePlatform(plan.platform) {
-            try writeIOSAppProject(for: document, manifest: manifest, shellDir: shellDir, generatedFiles: &generatedFiles)
-        }
+        try writeAppProject(for: document, manifest: manifest, shellDir: shellDir, generatedFiles: &generatedFiles)
     }
 
     private func validatePackage(at packageURL: URL, manifest: HypeRuntimePackageManifest) throws {
@@ -397,7 +395,7 @@ public struct TargetRuntimePackageBuilder {
         for term in forbiddenShellTerms where shellSource.contains(term) {
             throw TargetRuntimePackageBuilderError.packageValidationFailed("Runtime shell source contains authoring-only symbol \(term).")
         }
-        if isGeneratedAppleRuntimePlatform(manifest.platform) {
+        if manifest.xcodeProjectPath != nil || isSimulatorPlatform(manifest.platform) {
             let shellDir = packageURL.appendingPathComponent(Self.shellDirectoryName, isDirectory: true)
             let projectURL = shellDir.appendingPathComponent("HypeRuntimeApp.xcodeproj", isDirectory: true)
             let sourcePackageURL = shellDir.appendingPathComponent("HypeSource", isDirectory: true)
@@ -408,7 +406,7 @@ public struct TargetRuntimePackageBuilder {
                   FileManager.default.fileExists(atPath: sourcePackageURL.appendingPathComponent("Sources/HypeCore").path) else {
                 throw TargetRuntimePackageBuilderError.packageValidationFailed("\(manifest.platform.displayName) runtime package is missing its embedded HypeCore runtime source package.")
             }
-            var requiredScripts = ["build-ios-simulator.sh", "build-ios-device.sh", "deploy-ios-device.sh", "preflight-ios-deployment.sh"]
+            var requiredScripts = manifest.platform == .macOS ? ["build-macos.sh"] : ["build-ios-simulator.sh", "build-ios-device.sh", "deploy-ios-device.sh", "preflight-ios-deployment.sh"]
             if isIOSRuntimePlatform(manifest.platform) {
                 requiredScripts += ["archive-ios.sh", "export-ios-archive.sh", "upload-testflight.sh"]
             }
@@ -474,7 +472,7 @@ public struct TargetRuntimePackageBuilder {
 
     private func bundleIdentifier(stackName: String, platform: HypeTargetPlatform) -> String {
         let component = sanitizeIdentifier(stackName, lowercase: true).lowercased()
-        let safeComponent = component.isEmpty ? "stack" : component
+        let safeComponent = component.isEmpty ? "stack" : component.replacingOccurrences(of: "_", with: "-")
         return "com.hype.runtime.\(safeComponent).\(platform.rawValue.lowercased())"
     }
 
@@ -482,7 +480,7 @@ public struct TargetRuntimePackageBuilder {
         let base = sanitizeIdentifier(stackName, lowercase: false)
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: "_", with: "")
-        let safeBase = base.isEmpty ? "HypeStack" : base
+        let safeBase = base.isEmpty ? "HypeStack" : (base.first?.isNumber == true ? "Hype" + base : base)
         return "\(safeBase)\(platform.rawValue)Runtime"
     }
 
@@ -490,7 +488,7 @@ public struct TargetRuntimePackageBuilder {
         platform == .iPhone || platform == .iPad
     }
 
-    private func isGeneratedAppleRuntimePlatform(_ platform: HypeTargetPlatform) -> Bool {
+    private func isSimulatorPlatform(_ platform: HypeTargetPlatform) -> Bool {
         platform == .iPhone || platform == .iPad || platform == .tvOS
     }
 
@@ -513,9 +511,13 @@ public struct TargetRuntimePackageBuilder {
     }
 
     private func sanitizeIdentifier(_ value: String, lowercase: Bool) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
         let scalars = value.unicodeScalars.map { scalar -> String in
-            allowed.contains(scalar) ? String(scalar) : "-"
+            if allowed.contains(scalar) { return String(scalar) }
+            if !scalar.isASCII, CharacterSet.alphanumerics.contains(scalar) {
+                return "u" + String(scalar.value, radix: 16)
+            }
+            return "-"
         }
         let collapsed = scalars.joined()
             .split(separator: "-", omittingEmptySubsequences: true)
@@ -648,7 +650,7 @@ public struct TargetRuntimePackageBuilder {
         if manifest.platform == .macOS, manifest.requiredEntitlements.contains("com.apple.security.network.client") {
             keys.append("com.apple.security.network.client")
         }
-        if isGeneratedAppleRuntimePlatform(manifest.platform), manifest.requiredEntitlements.contains("music-user-token") {
+        if isSimulatorPlatform(manifest.platform), manifest.requiredEntitlements.contains("music-user-token") {
             keys.append("com.apple.developer.music-user-token")
         }
         return keys
@@ -732,6 +734,9 @@ public struct TargetRuntimePackageBuilder {
         import Foundation
         import SwiftUI
         import HypeCore
+        #if os(iOS)
+        import UIKit
+        #endif
         #if canImport(MapKit)
         import MapKit
         #endif
@@ -755,6 +760,9 @@ public struct TargetRuntimePackageBuilder {
                         embeddedStackPath: "\(manifest.embeddedStackPath)"
                     )
                 }
+                #if os(macOS)
+                .defaultSize(width: \(document.stack.width), height: \(document.stack.height))
+                #endif
             }
         }
 
@@ -792,6 +800,9 @@ public struct TargetRuntimePackageBuilder {
                             onPartChanged: { part, message in
                                 await model.updatePart(part, dispatchMessage: message)
                             },
+                            onSpriteEvent: { event in
+                                await model.dispatchSpriteEvent(event)
+                            },
                             onMouseUp: { part in
                                 await model.dispatchMouseUp(to: part)
                             }
@@ -803,11 +814,25 @@ public struct TargetRuntimePackageBuilder {
                         ProgressView("Loading \\(stackName)")
                     }
                 }
-                .accessibilityLabel("Hype runtime stack \\(stackName) for \\(targetPlatform)")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.white.ignoresSafeArea())
+                .alert("Stack runtime", isPresented: Binding(
+                    get: { model.document != nil && model.loadError != nil },
+                    set: { if !$0 { model.loadError = nil } }
+                )) { Button("OK") { model.loadError = nil } } message: { Text(model.loadError ?? "") }
                 .task {
                     await model.load(embeddedStackPath: embeddedStackPath)
+                    #if os(iOS) && targetEnvironment(simulator)
+                    let args = ProcessInfo.processInfo.arguments
+                    if UIDevice.current.userInterfaceIdiom == .phone,
+                       let index = args.firstIndex(of: "-HypeSimulatorOrientation"), index + 1 < args.count,
+                       let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first {
+                        let landscape = args[index + 1] == "landscape"
+                        scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in
+                            model.loadError = "Use Rotate in Device Hub or Simulator to match the preview orientation."
+                        }
+                    }
+                    #endif
                 }
             }
         }
@@ -819,9 +844,12 @@ public struct TargetRuntimePackageBuilder {
             @Published var loadError: String?
             let systemProvider = HypeRuntimeSystemProvider()
             private var runtime: StackRuntime?
+            private var loading = false
 
             func load(embeddedStackPath: String) async {
-                guard document == nil else { return }
+                guard document == nil, !loading else { return }
+                loading = true
+                defer { loading = false }
                 guard let resourceURL = Bundle.main.resourceURL else {
                     loadError = "Runtime resources are unavailable."
                     return
@@ -831,17 +859,25 @@ public struct TargetRuntimePackageBuilder {
                     var loaded = try HypeSQLiteStackStore().load(fromPackageAt: packageURL)
                     loaded.stack.runtimeModeEnabled = true
                     loaded.scriptGlobals = [:]
-                    let initialCardId = loaded.sortedCards.first?.id
                     let runtime = await StackRuntimeRegistry.shared.runtime(
                         for: loaded,
                         configuration: StackRuntimeConfiguration(systemProvider: systemProvider)
                     )
                     self.runtime = runtime
-                    self.currentCardId = initialCardId
-                    document = loaded
+                    self.currentCardId = try await DeploymentLifecycle.start(runtime)
+                    document = await runtime.currentDocument()
                 } catch {
                     loadError = "Could not load embedded Hype stack: \\(error.localizedDescription)"
                 }
+            }
+
+            func dispatchSpriteEvent(_ event: TargetSpriteEvent) async -> Bool {
+                guard let runtime, currentCardId == event.cardId,
+                      let result = await event.dispatch(in: runtime) else { return false }
+                if result.error != nil || result.navigationTarget != nil || result.modifiedDocument != nil {
+                    await publish(result, runtime: runtime, cardId: event.cardId)
+                }
+                return result.error == nil && currentCardId == event.cardId
             }
 
             func dispatchMouseUp(to part: Part) async {
@@ -853,10 +889,18 @@ public struct TargetRuntimePackageBuilder {
                     targetId: part.id,
                     currentCardId: cardId
                 )
-                let updated = await runtime.currentDocument()
-                self.document = updated
-                if let navigationTarget = result.navigationTarget {
-                    self.currentCardId = navigationTarget
+                await publish(result, runtime: runtime, cardId: cardId)
+            }
+
+            private func publish(_ result: ExecutionResult, runtime: StackRuntime, cardId: UUID) async {
+                do {
+                    if let error = result.error { throw error }
+                    if let target = result.navigationTarget {
+                        currentCardId = try await DeploymentLifecycle.navigate(runtime, from: cardId, to: target)
+                    }
+                    document = await runtime.currentDocument()
+                } catch {
+                    loadError = String(describing: error)
                 }
             }
 
@@ -874,11 +918,7 @@ public struct TargetRuntimePackageBuilder {
                     targetId: updatedPart.id,
                     currentCardId: cardId
                 )
-                let current = await runtime.currentDocument()
-                self.document = current
-                if let navigationTarget = result.navigationTarget {
-                    self.currentCardId = navigationTarget
-                }
+                await publish(result, runtime: runtime, cardId: cardId)
             }
 
             private func runtimeFor(_ document: HypeDocument) async -> StackRuntime {
@@ -900,6 +940,7 @@ public struct TargetRuntimePackageBuilder {
             let profileId: String
             let systemProvider: HypeRuntimeSystemProvider
             let onPartChanged: @Sendable (Part, String?) async -> Void
+            let onSpriteEvent: TargetSpriteEventHandler
             let onMouseUp: @Sendable (Part) async -> Void
 
             var body: some View {
@@ -907,30 +948,22 @@ public struct TargetRuntimePackageBuilder {
                     let card = currentCardId.flatMap { id in document.cards.first { $0.id == id } } ?? document.sortedCards.first
                     let baseProfile = HypeDeviceProfileCatalog.profile(id: profileId) ?? document.stack.deploymentTargets.primaryProfile
                     let liveProfile = runtimeProfile(baseProfile: baseProfile, proxy: proxy)
-                    let resolution = card.map { LayoutResolver().resolve(document: document, profile: liveProfile, cardId: $0.id) }
-                    ZStack(alignment: .topLeading) {
-                        Color.white
-                        if let card {
-                            ForEach(document.effectivePartsForCard(card.id)) { part in
-                                TargetRuntimePartView(
-                                    part: part,
-                                    geometry: resolution?.geometries[part.id],
-                                    document: document,
-                                    systemProvider: systemProvider,
-                                    onPartChanged: onPartChanged,
-                                    onMouseUp: onMouseUp
-                                )
-                            }
-                        }
+                    if let card {
+                        TargetCardSurface(document: document, cardId: card.id, profile: liveProfile,
+                                          systemProvider: systemProvider, onPartChanged: onPartChanged,
+                                          onSpriteEvent: onSpriteEvent, onMouseUp: onMouseUp)
+                            .offset(x: -liveProfile.safeArea.left, y: -liveProfile.safeArea.top)
                     }
-                    .frame(width: proxy.size.width, height: proxy.size.height, alignment: .topLeading)
                 }
                 .background(Color.white.ignoresSafeArea())
             }
 
             private func runtimeProfile(baseProfile: HypeDeviceProfile, proxy: GeometryProxy) -> HypeDeviceProfile {
-                let width = max(1, Int((proxy.size.width > 0 ? proxy.size.width : CGFloat(baseProfile.width)).rounded()))
-                let height = max(1, Int((proxy.size.height > 0 ? proxy.size.height : CGFloat(baseProfile.height)).rounded()))
+                // A root GeometryReader reports usable space. Recover the
+                // full viewport, then let the shared surface inset it once.
+                let insets = proxy.safeAreaInsets
+                let width = max(1, Int((proxy.size.width + insets.leading + insets.trailing).rounded()))
+                let height = max(1, Int((proxy.size.height + insets.top + insets.bottom).rounded()))
                 return HypeDeviceProfile(
                     id: baseProfile.id,
                     platform: baseProfile.platform,
@@ -1210,7 +1243,7 @@ public struct TargetRuntimePackageBuilder {
         """
     }
 
-    private func writeIOSAppProject(
+    private func writeAppProject(
         for document: HypeDocument,
         manifest: HypeRuntimePackageManifest,
         shellDir: URL,
@@ -1226,6 +1259,22 @@ public struct TargetRuntimePackageBuilder {
         generatedFiles.append("\(Self.shellDirectoryName)/PrivacyInfo.xcprivacy")
 
         try writeRuntimeCoreSourcePackage(to: shellDir.appendingPathComponent("HypeSource", isDirectory: true), generatedFiles: &generatedFiles)
+
+        if manifest.platform == .macOS {
+            let script = """
+            #!/bin/bash
+            set -euo pipefail
+            cd "$(dirname "$0")"
+            exec xcrun xcodebuild -project HypeRuntimeApp.xcodeproj -scheme "\(appTargetName(stackName: document.stack.name, platform: .macOS))" \\
+              -destination 'platform=macOS' -configuration Release -derivedDataPath Build \\
+              CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO build
+            """
+            let url = shellDir.appendingPathComponent("build-macos.sh")
+            try script.write(to: url, atomically: true, encoding: .utf8)
+            try makeExecutable(url)
+            generatedFiles.append("\(Self.shellDirectoryName)/build-macos.sh")
+            return
+        }
 
         let preflight = iosDeploymentPreflightScript(for: manifest)
         let preflightURL = shellDir.appendingPathComponent("preflight-ios-deployment.sh")
@@ -1302,6 +1351,10 @@ public struct TargetRuntimePackageBuilder {
     }
 
     private func inferredSourceRoot() -> URL? {
+        if let snapshot = Bundle.main.resourceURL?.appendingPathComponent("HypeRuntimeSource"),
+           FileManager.default.fileExists(atPath: snapshot.appendingPathComponent("Sources/HypeCore").path) {
+            return snapshot
+        }
         var url = URL(fileURLWithPath: #filePath)
         for _ in 0..<8 {
             url.deleteLastPathComponent()
@@ -1859,7 +1912,7 @@ public struct TargetRuntimePackageBuilder {
                         GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
                         GCC_WARN_UNUSED_FUNCTION = YES;
                         GCC_WARN_UNUSED_VARIABLE = YES;
-                        \(deploymentTargetSetting) = 17.0;
+                        \(deploymentTargetSetting) = \(manifest.minimumOSVersion ?? "17.0");
                         SDKROOT = \(sdkRoot);
                         SUPPORTED_PLATFORMS = "\(supportedPlatforms)";
                         SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
@@ -1889,7 +1942,7 @@ public struct TargetRuntimePackageBuilder {
                         GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
                         GCC_WARN_UNUSED_FUNCTION = YES;
                         GCC_WARN_UNUSED_VARIABLE = YES;
-                        \(deploymentTargetSetting) = 17.0;
+                        \(deploymentTargetSetting) = \(manifest.minimumOSVersion ?? "17.0");
                         SDKROOT = \(sdkRoot);
                         SUPPORTED_PLATFORMS = "\(supportedPlatforms)";
                         SWIFT_COMPILATION_MODE = wholemodule;
@@ -1978,6 +2031,7 @@ public struct TargetRuntimePackageBuilder {
 
     private func deploymentTargetSetting(for platform: HypeTargetPlatform) -> String {
         switch platform {
+        case .macOS: return "MACOSX_DEPLOYMENT_TARGET"
         case .tvOS: return "TVOS_DEPLOYMENT_TARGET"
         default: return "IPHONEOS_DEPLOYMENT_TARGET"
         }
@@ -1985,6 +2039,7 @@ public struct TargetRuntimePackageBuilder {
 
     private func sdkRoot(for platform: HypeTargetPlatform) -> String {
         switch platform {
+        case .macOS: return "macosx"
         case .tvOS: return "appletvos"
         default: return "iphoneos"
         }
@@ -1992,6 +2047,7 @@ public struct TargetRuntimePackageBuilder {
 
     private func supportedPlatforms(for platform: HypeTargetPlatform) -> String {
         switch platform {
+        case .macOS: return "macosx"
         case .tvOS: return "appletvos appletvsimulator"
         default: return "iphoneos iphonesimulator"
         }
@@ -1999,7 +2055,7 @@ public struct TargetRuntimePackageBuilder {
 
     private func runtimeReadme(for manifest: HypeRuntimePackageManifest) -> String {
         let iosInstructions: String
-        if isIOSRuntimePlatform(manifest.platform) {
+        if isSimulatorPlatform(manifest.platform) {
             iosInstructions = """
 
             ## Build and Deploy
@@ -2013,7 +2069,7 @@ public struct TargetRuntimePackageBuilder {
             Device signing uses Apple's standard Xcode provisioning flow. The deployed app is runtime-only; edit mode and authoring panels are not present.
             """
         } else {
-            iosInstructions = ""
+            iosInstructions = "Run the build-macos.sh script in RuntimeShell. The standalone app is in RuntimeShell/Build/Build/Products/Release."
         }
         return """
         # \(manifest.stackName) Runtime Package
@@ -2047,5 +2103,7 @@ public struct TargetRuntimePackageBuilder {
         value.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
             .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
     }
 }

@@ -1,6 +1,6 @@
 import Foundation
-#if canImport(AppKit)
-import AppKit
+#if canImport(CoreGraphics)
+import CoreGraphics
 
 /// Shared CGPath construction helpers that cannot trip CoreGraphics preconditions.
 ///

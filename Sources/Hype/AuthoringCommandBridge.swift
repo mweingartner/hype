@@ -3,6 +3,7 @@ import HypeCore
 
 struct HypeAuthoringCommandContext {
     var userLevel: HypeUserLevel
+    var previewing: Bool
     var canDuplicateSelection: Bool
     var duplicateSelection: () -> Void
     var layerTransferTitle: String
