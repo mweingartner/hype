@@ -19,11 +19,27 @@ struct HypeMCPTests {
         )
 
         #expect(response.error == nil)
-        #expect(response.result?.object?["protocolVersion"]?.string == "2025-06-18")
+        #expect(response.result?.object?["protocolVersion"]?.string == "2025-11-25")
         let capabilities = response.result?.object?["capabilities"]?.object
         #expect(capabilities?["tools"] != nil)
         #expect(capabilities?["resources"] != nil)
         #expect(capabilities?["prompts"] != nil)
+    }
+
+    @Test func statelessDiscoveryAndSilentNotifications() async throws {
+        let backend = HypeMCPDocumentBackend(document: HypeDocument.newDocument(name: "Safe"))
+        let discovery = try await processorResponse(backend: backend, request: [
+            "jsonrpc": "2.0", "id": 0, "method": "server/discover", "params": ["_meta": [
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": [String: Bool]()]]])
+        #expect(discovery.result?.object?["supportedVersions"]?.array?.first?.string == "2026-07-28")
+        let notification = Data(#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"hype_create_test_stack","arguments":{"name":"Changed"}}}"#.utf8)
+        let reply = await HypeMCPProcessor(backend: backend).handle(data: notification)
+        #expect(reply == nil)
+        #expect(backend.document.stack.name == "Safe")
+        let unknown = try await processorResponse(backend: backend, request: [
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": "missing"]])
+        #expect(unknown.error?.code == -32602)
     }
 
     @Test("tool bridge exposes existing AI tools and MCP control tools")

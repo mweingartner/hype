@@ -432,7 +432,7 @@ process.stdin.on("data", (chunk) => {
 async function processMessages() {
     while (true) {
         const headerBoundary = findHeaderBoundary(stdinBuffer);
-        if (headerBoundary) {
+        if (headerBoundary && /^content-length:/i.test(stdinBuffer.subarray(0, 15).toString("ascii"))) {
             stdoutFraming = "content-length";
             const { headerEnd, bodyOffset } = headerBoundary;
             const header = stdinBuffer.slice(0, headerEnd).toString("utf8");
@@ -482,22 +482,58 @@ function findHeaderBoundary(buffer) {
     }
     return { headerEnd: lf, bodyOffset: lf + 2 };
 }
+const handshakeVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const statelessVersion = "2026-07-28";
+const serverInfo = { name: "hype-mcp-server", version: "0.1.0" };
+const capabilities = { tools: {}, resources: {}, prompts: {} };
+function isRecord(value) {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 async function handleMCPMessage(message) {
-    const method = typeof message.method === "string" ? message.method : "";
-    const id = message.id;
-    if (!id && method.startsWith("notifications/"))
+    if (!isRecord(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string") {
+        return sendError(null, -32600, "Invalid Request");
+    }
+    const { method, id } = message;
+    // No notification, including one named tools/call, can trigger a mutation.
+    if (id === undefined)
         return;
+    if (typeof id !== "string" && !Number.isSafeInteger(id))
+        return sendError(null, -32600, "Invalid ID");
+    const params = message.params === undefined ? {} : message.params;
+    if (!isRecord(params))
+        return sendError(id, -32602, "Invalid params");
+    const meta = params._meta === undefined ? {} : params._meta;
+    if (!isRecord(meta))
+        return sendError(id, -32602, "Invalid metadata");
+    const revision = meta["io.modelcontextprotocol/protocolVersion"];
+    const supportedVersions = [statelessVersion, ...handshakeVersions];
+    if (revision !== undefined) {
+        if (typeof revision !== "string" || !revision)
+            return sendError(id, -32602, "Invalid version");
+        if (!supportedVersions.includes(revision)) {
+            return send({ jsonrpc: "2.0", id, error: { code: -32022, message: "Unsupported protocol version",
+                    data: { requested: revision, supported: supportedVersions } } });
+        }
+    }
+    if (revision === statelessVersion) {
+        const info = meta["io.modelcontextprotocol/clientInfo"];
+        if (!isRecord(meta["io.modelcontextprotocol/clientCapabilities"]) ||
+            (info !== undefined && (!isRecord(info) || typeof info.name !== "string" || typeof info.version !== "string"))) {
+            return sendError(id, -32602, "Invalid client metadata");
+        }
+        if (method === "server/discover") {
+            return sendResult(id, { supportedVersions, capabilities, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } });
+        }
+        if (method === "initialize" || method === "ping")
+            return sendError(id, -32601, "Method not found");
+    }
     try {
         switch (method) {
             case "initialize":
                 sendResult(id, {
-                    protocolVersion: "2025-06-18",
-                    capabilities: {
-                        tools: { listChanged: false },
-                        resources: { subscribe: false, listChanged: false },
-                        prompts: { listChanged: false },
-                    },
-                    serverInfo: { name: "hype-mcp-server", version: "0.1.0" },
+                    protocolVersion: typeof params.protocolVersion === "string" && handshakeVersions.includes(params.protocolVersion)
+                        ? params.protocolVersion : handshakeVersions[0],
+                    capabilities, serverInfo,
                 });
                 return;
             case "ping":
@@ -507,8 +543,19 @@ async function handleMCPMessage(message) {
                 sendResult(id, { tools: await listTools() });
                 return;
             case "tools/call":
-                sendResult(id, await callMCPTool(message.params ?? {}));
+                if (typeof params.name !== "string" || (params.arguments !== undefined && !isRecord(params.arguments))) {
+                    return sendError(id, -32602, "Expected tool name and object arguments");
+                }
+                if (!connectionTools.some(tool => tool.name === params.name)) {
+                    const session = await ensureAttached();
+                    if (!session || !(await listTools(true)).some(tool => tool.name === params.name)) {
+                        return sendError(id, -32602, "Unknown tool");
+                    }
+                }
+                sendResult(id, await callMCPTool(params));
                 return;
+            case "resources/templates/list":
+                return sendResult(id, { resourceTemplates: [] });
             case "resources/list":
                 sendResult(id, { resources: await listResources() });
                 return;
@@ -526,14 +573,16 @@ async function handleMCPMessage(message) {
         }
     }
     catch (error) {
-        sendError(id, -32603, error instanceof Error ? error.message : "Internal error");
+        if (method === "tools/call")
+            return sendResult(id, textContent("Hype could not run this tool.", true));
+        sendError(id, -32603, "Internal error");
     }
 }
-async function listTools() {
+async function listTools(forCall = false) {
     const session = attached;
     if (!session)
         return connectionTools;
-    if (discoveryPollInFlight)
+    if (discoveryPollInFlight && !forCall)
         return connectionTools;
     try {
         const result = (await debugRPC(session.socketPath, "debug/listTools", {}));
