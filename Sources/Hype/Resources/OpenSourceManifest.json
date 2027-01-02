@@ -10,6 +10,14 @@
       "usage": "Audio engine support for stack-contained music playback."
     },
     {
+      "name": "Sparkle",
+      "kind": "Swift package",
+      "version": "2.11.2",
+      "license": "MIT",
+      "sourceURL": "https://github.com/sparkle-project/Sparkle",
+      "usage": "Signed software updates for the Mac editor."
+    },
+    {
       "name": "Swift Argument Parser",
       "kind": "Swift package",
       "version": "1.5.0",

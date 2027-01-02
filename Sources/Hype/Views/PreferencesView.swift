@@ -63,6 +63,7 @@ struct PreferencesView: View {
         case speech = "Speech"
         case assets = "Assets"
         case context = "Context"
+        case updates = "Updates"
 
         var systemImage: String {
             switch self {
@@ -80,6 +81,8 @@ struct PreferencesView: View {
                 "books.vertical"
             case .debug:
                 "ant.fill"
+            case .updates:
+                "arrow.down.circle"
             }
         }
     }
@@ -178,6 +181,10 @@ struct PreferencesView: View {
             contextSettings
                 .tabItem { Label(PreferenceCategory.context.rawValue, systemImage: PreferenceCategory.context.systemImage) }
                 .tag(PreferenceCategory.context)
+
+            settingsForm { SoftwareUpdateSettings() }
+                .tabItem { Label(PreferenceCategory.updates.rawValue, systemImage: PreferenceCategory.updates.systemImage) }
+                .tag(PreferenceCategory.updates)
         }
         .frame(width: 560, height: 640)
         // Settings surface — tint with the inspector-background
@@ -190,7 +197,7 @@ struct PreferencesView: View {
             syncUserLevelSelectionFromDocument()
             fetchModels()
             pexelsKeyIsSet = KeychainStore.hasSecret(account: KeychainStore.pexelsAPIKeyAccount)
-            openAIKeyIsSet = hasUsableSecret(account: KeychainStore.openAIAPIKeyAccount)
+            openAIKeyIsSet = KeychainStore.hasSecret(account: KeychainStore.openAIAPIKeyAccount)
             zAIKeyIsSet = KeychainStore.hasSecret(account: KeychainStore.zAIAPIKeyAccount)
             miniMaxKeyIsSet = KeychainStore.hasSecret(account: KeychainStore.miniMaxAPIKeyAccount)
             llamaSwapKeyIsSet = KeychainStore.hasSecret(account: KeychainStore.llamaSwapAPIKeyAccount)
@@ -1038,13 +1045,6 @@ struct PreferencesView: View {
         } catch {
             openAITestStatus = keychainErrorMessage(for: error)
         }
-    }
-
-    private func hasUsableSecret(account: String) -> Bool {
-        guard let value = try? KeychainStore.getSecret(account: account) else {
-            return false
-        }
-        return !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var hostedProviderKeyAccount: String {

@@ -2,7 +2,7 @@
 type: decisions
 title: Hype Decisions & Guardrails
 description: Durable product-behavior and build guardrails (persistence, scripting, AI tooling, providers, runtime) — mandatory for substantive changes.
-updated: 2026-11-28
+updated: 2027-01-01
 ---
 
 # decisions.md
@@ -43,6 +43,12 @@ document semantics.
 - Breaking document-model changes must bump `HypeDocument.currentDocumentVersion`, write the new version into `manifest.json` and `document_values`, and add a forward migration hook in `HypeSQLiteStackStore` before any old payloads are decoded.
 - Migrations run on a temporary database copy during load/search/validation. Opening an older stack must not rewrite the user's source package until the user explicitly saves it.
 - Only stack document windows persist launch window geometry; auxiliary windows (tool-hover panels, the script editor, the asset repository, About, the console, Theme Designer, import helper windows, and Settings) must never write it. Saved frames are app-local `UserDefaults` state (`AppLaunchState`), keyed per stack file's canonical path with a legacy global frame as the untitled-document fallback — never part of the `.hype` package. Hype does not use `NSQuitAlwaysKeepsWindows` or any system window-restoration override; the app delegate manually reopens only the single last-opened stack, so multi-window-at-launch OS restoration does not apply, and the residual race where a second document window could persist mid-session is accepted as self-healing rather than actively prevented.
+
+## Mac editor updates
+
+- Keep updates in the bundled Mac editor. Manual checks remain available when daily checks are off. Background downloads and installation on normal quit require opt-in. Preserve AppKit document handling when the user chooses to restart.
+- Use the [signed stable release feed](docs/mac-app-updates.md) for `com.hype.app`. Require the matching bundle identifier and signed archive before extraction. Keep signature checks in force indefinitely and disable package updates and system profiling.
+- Keep the Sparkle private key in the maintainer’s Keychain. Each stable version must increase. Ship the same signed and notarized app in a drag-to-Applications DMG and a ZIP. Sign and notarize the disk image separately. Keep the signed feed pointed at the ZIP and publish checksums for both downloads.
 
 ## HypeTalk Behavior Guardrails
 

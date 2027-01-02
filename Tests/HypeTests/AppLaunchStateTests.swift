@@ -26,6 +26,21 @@ private struct SplitMix64: RandomNumberGenerator {
 @Suite("App launch state")
 struct AppLaunchStateTests {
 
+    @Test("An unbundled test process cannot start, schedule or download app updates")
+    @MainActor
+    func updatesRequireApplicationBundle() {
+        let updates = SoftwareUpdates()
+        updates.start()
+        updates.setAutomaticChecks(true)
+        updates.setAutomaticDownloads(true)
+        updates.checkNow()
+        #expect(updates.startupError == "Open Hype.app to check for software updates.")
+        #expect(!updates.canCheck)
+        #expect(!updates.automaticChecks)
+        #expect(!updates.automaticDownloads)
+        #expect(updates.lastCheck == nil)
+    }
+
     @Test("existing last-opened file is restored")
     func existingLastOpenedFileIsRestored() throws {
         let defaults = makeDefaults()
